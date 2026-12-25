@@ -220,7 +220,10 @@ func (a *App) footer() {
 		// 检查更新入口：状态文字随检查结果变化，有更新时点击弹确认框。
 		// 空地址的 Link 只承载点击动作；文字用信号绑定随检查结果变化。
 		ui.Link(a.updateStatusText, "").OnClick(a.onUpdateStatus).
-			Style(s.Of(s.FontSize(12), s.NoShrink(true), s.TextColor(a.updateStatusColor())))
+			Style(s.Of(s.FontSize(12), s.NoShrink(true), s.TextColor(func() s.Color {
+				_ = a.updateRev.Get()
+				return a.updateStatusColor()
+			})))
 	})
 }
 

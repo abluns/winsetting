@@ -18,8 +18,8 @@ import (
 )
 
 var (
-	// ErrNoRelease 表示仓库还没有创建发行版。
-	ErrNoRelease = errors.New("仓库还没有发布版本")
+	// ErrNoRelease 表示来源暂无正式发行版。
+	ErrNoRelease = errors.New("暂无发行版")
 	// ErrNoExecutable 表示最新发行版里没有 Windows 可执行文件。
 	ErrNoExecutable = errors.New("发行版里没有 Windows 可执行文件")
 	// ErrNoChecksum 表示发行版没有提供 SHA256 校验文件。
