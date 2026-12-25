@@ -10,12 +10,17 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"com.aimole/winsetting/internal/apply"
 	"com.aimole/winsetting/internal/config"
 	"com.aimole/winsetting/internal/gui"
 	"com.aimole/winsetting/internal/winapi"
 )
 
 func main() {
+	// 更新辅助进程：等待主程序退出后覆盖 exe 并重启。必须在界面初始化前处理。
+	if len(os.Args) > 1 && os.Args[1] == apply.ApplyFlag {
+		os.Exit(apply.RunApplyHelper(os.Args[1:]))
+	}
 	mygo.App.SetName("WinSetting")
 	if err := winapi.CheckSupported(); err != nil {
 		winapi.MessageBox("WinSetting", err.Error(), true)

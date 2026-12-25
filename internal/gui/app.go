@@ -2,8 +2,12 @@
 package gui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -12,11 +16,15 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"com.aimole/winsetting/internal/apply"
 	"com.aimole/winsetting/internal/browsers"
+	"com.aimole/winsetting/internal/config"
+	"com.aimole/winsetting/internal/params"
 	"com.aimole/winsetting/internal/regclean"
 	"com.aimole/winsetting/internal/startup"
 	"com.aimole/winsetting/internal/tweaks"
 	"com.aimole/winsetting/internal/uninstall"
+	"com.aimole/winsetting/internal/update"
 	"com.aimole/winsetting/internal/winapi"
 )
 
@@ -79,6 +87,28 @@ type App struct {
 	browserBrowsers *ui.Signal[[]browsers.Browser]
 	browserItems    map[string]*ui.Signal[[]browsers.Item]
 
+	// 软件设置与更新检查（settingsTab 页与页脚共用）。
+	settingsTab        *ui.Signal[int]
+	updateSource       update.Source
+	updateMirrors      []string
+	updates            *update.Client
+	optUpdateSource    *ui.Signal[int]
+	optMirrors         *ui.Signal[string]
+	updateChecking     bool
+	updateDownloading  bool
+	updateChecked      bool
+	updateAvailable    bool
+	updateNoRelease    bool
+	updateErr          string
+	latestRelease      *update.Release
+	latestSource       update.Source
+	updateLastCheck    time.Time
+	installedRelease   string // 最近一次成功安装的 tag（settings.ini）
+	installedReleaseAt string // 该 tag 的发布时间（RFC3339）
+	updateCancel       context.CancelFunc
+	downloadProg       int64
+	downloadTotal      int64
+
 	confirmOpen    *ui.Signal[bool]
 	confirmTitle   *ui.Signal[string]
 	confirmMessage *ui.Signal[string]
@@ -130,12 +160,20 @@ func New(logger *log.Logger, version, osName string) *App {
 		browserOrder:     ui.NewSignal(ui.SortOrder{Column: "程序"}),
 		browserBrowsers:  ui.NewSignalFunc([]browsers.Browser{}, nil),
 		browserItems:     make(map[string]*ui.Signal[[]browsers.Item]),
+		settingsTab:      ui.NewSignal(0),
+		optUpdateSource:  ui.NewSignal(0),
+		optMirrors:       ui.NewSignal(""),
 		confirmOpen:      ui.NewSignal(false),
 		confirmTitle:     ui.NewSignal(""),
 		confirmMessage:   ui.NewSignal(""),
 		renameOpen:       ui.NewSignal(false),
 		renameName:       ui.NewSignal(""),
 	}
+	a.updateSource = update.NormalizeSource("")
+	a.latestSource = a.updateSource
+	a.updateMirrors = params.DefaultMirrors()
+	a.updates = update.NewClient(a.updateMirrors)
+	a.loadSettings()
 	for _, group := range tweaks.CleanGroups() {
 		for _, opt := range group.Options {
 			a.cleanChecks[opt.ID] = ui.NewSignal(opt.Default)
@@ -427,4 +465,280 @@ func formatBytes(n int64) string {
 		}
 	}
 	return fmt.Sprintf("%d B", n)
+}
+
+// loadSettings 启动时从 settings.ini 回填更新设置：非法值回退默认。
+func (a *App) loadSettings() {
+	path, err := config.SettingPath()
+	if err != nil {
+		return
+	}
+	kv := config.ReadSettings(path)
+	a.updateSource = update.NormalizeSource(kv["update_source"])
+	a.latestSource = a.updateSource
+	a.installedRelease = strings.TrimSpace(kv["installed_release"])
+	a.installedReleaseAt = strings.TrimSpace(kv["installed_release_at"])
+	// 写了这一项就按它解析（无效项被忽略，写空则只直连）；没写才用默认镜像。
+	if v, ok := kv["update_mirrors"]; ok {
+		a.updateMirrors, _ = update.ParseMirrors(v)
+	}
+	a.updates = update.NewClient(a.updateMirrors)
+	a.optUpdateSource.Set(updateSourceIndex(a.updateSource))
+	a.optMirrors.Set(strings.Join(a.updateMirrors, ","))
+}
+
+// saveSettings 保存软件设置时全量落盘。
+func (a *App) saveSettings() error {
+	path, err := config.SettingPath()
+	if err != nil {
+		return err
+	}
+	return config.WriteSettings(path, map[string]string{
+		"update_source":        string(a.updateSource),
+		"update_mirrors":       strings.Join(a.updateMirrors, ","),
+		"installed_release":    a.installedRelease,
+		"installed_release_at": a.installedReleaseAt,
+	})
+}
+
+// applySettings 保存软件设置页：来源或镜像变了就重建更新客户端并清空检查结果。
+func (a *App) applySettings() {
+	if src := updateSourceAt(a.optUpdateSource.Get()); src != a.updateSource {
+		a.updateSource = src
+		a.resetUpdateCheck()
+	}
+	// 更新镜像：无效项（非 HTTPS）被忽略并提示；列表变了就重建更新客户端。
+	mirrors, dropped := update.ParseMirrors(a.optMirrors.Get())
+	if !slices.Equal(mirrors, a.updateMirrors) {
+		a.updateMirrors = mirrors
+		a.updates = update.NewClient(mirrors)
+	}
+	if err := a.saveSettings(); err != nil {
+		a.toast("设置未保存", "写入设置文件失败："+err.Error(), true)
+		return
+	}
+	if dropped > 0 {
+		a.toast("设置已保存", fmt.Sprintf("已忽略 %d 个无效的镜像地址（须为 HTTPS）", dropped), false)
+		return
+	}
+	a.toast("设置已保存", "更新设置已生效", false)
+}
+
+// updateSourceIndex 返回来源在分段控件里的索引，未知值退回 GitHub（0）。
+func updateSourceIndex(s update.Source) int {
+	for i, v := range update.Sources() {
+		if v == s {
+			return i
+		}
+	}
+	return 0
+}
+
+// updateSourceAt 返回分段控件索引对应的来源，越界时退回 GitHub。
+func updateSourceAt(i int) update.Source {
+	sources := update.Sources()
+	if i < 0 || i >= len(sources) {
+		return update.SourceGitHub
+	}
+	return sources[i]
+}
+
+// resetUpdateCheck 清空上一次的检查结果：来源切换后页脚回到「检查更新」。
+func (a *App) resetUpdateCheck() {
+	a.latestSource = a.updateSource
+	a.updateChecked = false
+	a.updateAvailable = false
+	a.updateNoRelease = false
+	a.updateErr = ""
+	a.latestRelease = nil
+}
+
+// checkUpdate 点页脚「检查更新」时查询最新发行版。冷却期内重复点击不发起请求；
+// 网络请求在后台 goroutine，结果经 update 回主线程。
+func (a *App) checkUpdate() {
+	if a.updateChecking || a.updateDownloading || a.win == nil {
+		return
+	}
+	if remain := params.UpdateCheckCooldown - time.Since(a.updateLastCheck); remain > 0 {
+		secs := int((remain + time.Second - 1) / time.Second)
+		a.toast("请稍后再试", fmt.Sprintf("刚检查过更新，剩余 %d 秒", secs), false)
+		return
+	}
+	a.updateLastCheck = time.Now()
+	src := a.updateSource
+	a.updateChecking = true
+	a.updateErr = ""
+	a.win.Invalidate()
+	win := a.win
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), params.UpdateCheckTimeout)
+		defer cancel()
+		rel, err := a.updates.LatestFromSource(ctx, src)
+		win.Update(func() {
+			a.updateChecking = false
+			// 检查期间用户切换了更新源，旧来源的结果直接丢弃。
+			if src != a.updateSource {
+				return
+			}
+			a.updateChecked = true
+			a.latestRelease = nil
+			a.latestSource = src
+			a.updateAvailable = false
+			a.updateNoRelease = false
+			switch {
+			case errors.Is(err, update.ErrNoRelease):
+				a.updateNoRelease = true
+			case err != nil:
+				a.updateErr = "检查更新失败（" + update.SourceName(src) + "）：" + err.Error()
+				a.logf("检查更新失败：%v", err)
+			default:
+				a.latestRelease = rel
+				installedAt, _ := time.Parse(time.RFC3339, a.installedReleaseAt)
+				a.updateAvailable = update.IsNewer(rel, a.version, a.installedRelease, installedAt)
+			}
+			a.win.Invalidate()
+		})
+	}()
+}
+
+// updateStatusText 页脚更新状态文案：检查中 / 失败 / 无发行版 / 有新版本 / 已是最新。
+func (a *App) updateStatusText() string {
+	switch {
+	case a.updateChecking:
+		return "正在检查更新…"
+	case a.updateDownloading:
+		return "正在下载更新…"
+	case a.updateErr != "":
+		return "检查更新失败，点击重试"
+	case a.updateNoRelease:
+		return "仓库还没有发布版本"
+	case a.latestRelease != nil && a.updateAvailable:
+		latest, _ := update.ParseVersion(a.latestRelease.TagName)
+		return fmt.Sprintf("发现新版本 %s，点击更新", latest.String())
+	case a.updateChecked:
+		return "已是最新版本"
+	default:
+		return "检查更新"
+	}
+}
+
+// onUpdateStatus 点击页脚状态文字：有更新则弹确认框，否则重新检查。
+func (a *App) onUpdateStatus() {
+	if a.updateChecking || a.updateDownloading {
+		return
+	}
+	if a.updateAvailable {
+		a.ask(titleOfUpdate(a.latestRelease), "将从 "+update.SourceName(a.latestSource)+" 下载新版，校验 SHA256 通过后关闭并重启软件。\n\n更新前请保存正在编辑的内容。", a.beginUpdateDownload)
+		return
+	}
+	a.checkUpdate()
+}
+
+// titleOfUpdate 更新确认框标题。
+func titleOfUpdate(rel *update.Release) string {
+	if rel == nil {
+		return "更新软件"
+	}
+	if v, ok := update.ParseVersion(rel.TagName); ok {
+		return "更新到 " + v.String()
+	}
+	return "更新软件"
+}
+
+// beginUpdateDownload 下载发行版 exe 到临时目录并校验 SHA256。
+// 校验通过后关闭当前程序，由更新辅助进程覆盖 exe 并重启。
+func (a *App) beginUpdateDownload() {
+	rel := a.latestRelease
+	if rel == nil || !a.updateAvailable || a.win == nil {
+		return
+	}
+	exeAsset, err := rel.WindowsAsset()
+	if err != nil {
+		a.toast("无法更新", err.Error(), true)
+		return
+	}
+	if _, ok := exeAsset.SHA256(); !ok {
+		if _, err := rel.ChecksumAsset(exeAsset.Name); err != nil {
+			a.toast("无法更新", err.Error()+"。发行版需附带 WinSetting.exe.sha256", true)
+			return
+		}
+	}
+
+	dir, err := os.MkdirTemp("", "winsetting-update-")
+	if err != nil {
+		a.toast("更新失败", "创建临时目录失败："+err.Error(), true)
+		return
+	}
+	dest := filepath.Join(dir, filepath.Base(exeAsset.Name))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	a.updateCancel = cancel
+	a.updateDownloading = true
+	win := a.win
+	go func() {
+		want, err := a.updates.Checksum(ctx, rel, exeAsset)
+		if err == nil {
+			err = a.updates.Download(ctx, exeAsset.URL, dest, func(done, total int64) {
+				win.Update(func() {
+					a.downloadProg, a.downloadTotal = done, total
+					a.win.Invalidate()
+				})
+			})
+		}
+		if err == nil {
+			err = update.VerifySHA256(dest, want)
+		}
+		if err != nil {
+			win.Update(func() {
+				a.updateDownloading = false
+				a.updateCancel = nil
+				_ = os.RemoveAll(dir)
+				if errors.Is(err, context.Canceled) {
+					a.toast("已取消更新", "下载已取消，未改动程序", false)
+				} else {
+					a.toast("更新失败", err.Error(), true)
+				}
+				a.win.Invalidate()
+			})
+			return
+		}
+		win.Update(func() { a.applyDownloadedUpdate(rel, dest) })
+	}()
+}
+
+// applyDownloadedUpdate 启动更新辅助进程并退出当前程序。
+func (a *App) applyDownloadedUpdate(rel *update.Release, newExe string) {
+	exe, err := os.Executable()
+	if err != nil {
+		a.updateDownloading = false
+		a.toast("安装更新失败", err.Error()+"\n新版已下载到："+newExe, true)
+		return
+	}
+	releasedAt := ""
+	if !rel.CreatedAt.IsZero() {
+		releasedAt = rel.CreatedAt.Format(time.RFC3339)
+	}
+	if err := apply.LaunchApply(newExe, exe, rel.TagName, releasedAt); err != nil {
+		a.updateDownloading = false
+		a.toast("安装更新失败", err.Error()+"\n新版已下载到："+newExe, true)
+		return
+	}
+	// 辅助进程随后覆盖 exe 并重启；当前进程退出后它才能替换文件。
+	mygo.App.Quit()
+}
+
+// cancelUpdate 请求取消下载，已下载部分随临时目录删除。
+func (a *App) cancelUpdate() {
+	if a.updateCancel == nil {
+		return
+	}
+	a.updateCancel()
+}
+
+// downloadProgressValue 进度条取值 0~1；总量未知时用 0。
+func (a *App) downloadProgressValue() float64 {
+	if a.downloadTotal <= 0 {
+		return 0
+	}
+	return float64(a.downloadProg) / float64(a.downloadTotal)
 }

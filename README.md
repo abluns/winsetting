@@ -15,12 +15,13 @@
 | 注册表清理 | 12 个类别默认全部勾选；「软件路径」覆盖 App Paths 登记与兼容性助手 Persisted/Store 登记（程序卸载后指向不存在 exe 的残留）；扫描后结果表格支持全选复选框与修复所选；只处理可明确判定为无效的引用 |
 | 启动项 | Windows（Run）、计划任务、右键菜单、Windows 服务四个页签。右键菜单只扫 File(`*`)、Directory、Drive、Folder 四类对象，COM 处理器（`shellex\ContextMenuHandlers`）与第三方静态动词（`shell\<verb>\command`、含级联子菜单）逐条列出、排除 Windows 系统内置项；支持搜索、排序、启用、禁用、删除，禁用 COM 项走系统 `Shell Extensions\Blocked` 列表，禁用静态动词写 `ProgrammaticAccessOnly` 属性，均为可逆的官方机制。计划任务默认隐藏 Windows 自带的 Microsoft 任务和以 SYSTEM 等系统账户运行的任务，只显示与当前用户相关的任务，可用「隐藏系统自带任务」开关切换显示全部（高级模式）；Windows 服务默认隐藏 svchost 宿主服务、Windows 目录下的系统服务与微软发行商的组件服务（如 Office Source Engine、Windows Media Player 网络共享），只显示用户自主安装的第三方服务，可用「隐藏系统自带服务」开关切换显示全部（高级模式） |
 | 浏览器插件 | 按本机 exe 与用户数据目录**动态探测**已安装浏览器并生成页签，不写死浏览器列表；支持搜索、排序、启用、禁用、删除。Chrome / Edge / Brave / Vivaldi / Opera 与 IE 加载项支持在此启用/禁用（Chromium 系走官方 Blocklist 策略）；QQ / 搜狗 / 傲游 / 360 系分支浏览器的策略键不公开，Firefox 扩展由浏览器自身管理，这两类支持枚举与删除，启用/禁用请到浏览器扩展页操作 |
+| 软件设置 | 更新源（GitHub / GitCode 分段选择）与 CDN 加速镜像（仅更新源为 GitHub 时显示，逗号分隔的 HTTPS 地址，留空用默认镜像）；设置落盘 `%AppData%\com.aimole.winsetting\settings.ini`，非法值回退默认。检查更新在窗口右下角版本号旁，手动触发（30 秒冷却）：查询最新发行版，发现新版本时点击确认下载，SHA256 校验通过后由更新辅助进程覆盖 exe 并重启；请求先直连 GitHub，超时自动改走镜像，镜像不代理 API 时自动跳过 |
 
 所有“全选”均为 MyGo 原生复选框：勾选即全选，再次点击即全不选；子项变化时自动同步勾选状态。
 
 ### 界面交互
 
-- 顶部 6 个页签为胶囊选中式（MyGo `ui.Tabs` 自绘样式），保留页签语义与切换。
+- 顶部 7 个页签为胶囊选中式（MyGo `ui.Tabs` 自绘样式），保留页签语义与切换。
 - 切换页签时左下角状态栏同步显示当前页说明；操作进行中显示进度，完成后恢复当前页说明（结果同时以 toast 呈现），错误信息会保留在状态栏。
 
 ### 浏览器探测与管理
@@ -97,7 +98,8 @@ build.py                 一键构建
 embed.manifest           提权与 DPI / UTF-8 清单
 mygo.json                应用名、标识（com.aimole.winsetting）、版本、图标
 internal/
-  config/                AppData 目录与日志文件
+  config/                AppData 目录、日志文件与软件设置读写
+  params/                更新源、镜像与超时等可调参数
   winreg/                注册表原生读写、值删除、递归删除
   winapi/                Windows API：版本、权限检测、进程、服务、文件版本、快捷方式、命令执行
   tweaks/                右键菜单、图标缓存、快捷方式箭头、自定义清理与只读扫描
@@ -105,6 +107,9 @@ internal/
   regclean/              注册表残留扫描与修复
   startup/               启动项、计划任务、右键菜单处理程序、服务
   browsers/              浏览器探测与 IE BHO、Chromium 扩展、Firefox 扩展管理
+  update/                GitHub / GitCode 发行版检查、下载校验（SHA256）
+  updatemirror/          更新请求的镜像回退：直连 GitHub 无响应时依次改走镜像
+  apply/                 覆盖安装：更新辅助进程替换 exe 并重启
   gui/                   MyGo 原生界面
 tests/                   全部自动化测试（注册表、系统状态、ui.NewTester 界面交互）
 ```
@@ -120,5 +125,6 @@ go test ./...
 - `tests/registry_test.go`：注册表封装读写、删值、递归删除，空软件项的扫描与修复，以及 ActiveX 扫描跳过 Windows 内置组件测试。
 - `tests/windows_test.go`：Windows 版本检查、系统状态读取不崩溃、提权检测与系统 API 对照测试。
 - `tests/splitcommand_test.go`：命令行拆分（带引号、无引号含空格路径）测试。
+- `tests/update_test.go`：版本号解析与比较（大版本.小版本.MMDD 口径）、更新提示判定、镜像列表解析、发行版接口解析与设置文件读写测试。
 - `tests/gui_test.go`：用 `ui.NewTester` 在无窗口环境挂载完整界面，验证页脚作者链接与版本号、
   逐个打开全部页签、系统清理默认勾选与「先扫描后清理」流程、页签状态栏联动、注册表 12 类默认全选与结果区全选复选框、卸载/重命名/删除确认框、浏览器动态页签。

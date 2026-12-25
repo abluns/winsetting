@@ -40,10 +40,10 @@ func mustClick(t *testing.T, tt *ui.Tester, name string) {
 	}
 }
 
-// TestHeaderFooter 校验标题、作者链接与版本号。
+// TestHeaderFooter 校验标题、作者链接、版本号与检查更新入口。
 func TestHeaderFooter(t *testing.T) {
 	tt := newTestUI(t)
-	for _, want := range []string{"WinSetting", "作者：", "abluns", "v0.1.1225"} {
+	for _, want := range []string{"WinSetting", "作者：", "abluns", "v0.1.1225", "检查更新"} {
 		if !tt.HasText(want) {
 			t.Errorf("界面缺少文本 %q", want)
 		}
@@ -68,6 +68,7 @@ func TestAllTabsOpen(t *testing.T) {
 		{"注册表清理", "缺失的共享 DLL 文件"},
 		{"启动项", "计划任务"},
 		{"浏览器插件", "刷新"},
+		{"软件设置", "更新源"},
 	}
 	for _, p := range pages {
 		mustClick(t, tt, p.tab)
@@ -94,6 +95,7 @@ func TestTabStatusHint(t *testing.T) {
 		{"注册表清理", "注册表清理 ·"},
 		{"启动项", "启动项 ·"},
 		{"浏览器插件", "浏览器插件 ·"},
+		{"软件设置", "软件设置 ·"},
 	}
 	for i, tab := range tabs {
 		if i > 0 {

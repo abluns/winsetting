@@ -116,10 +116,11 @@ var (
 		s.Grow(1),
 		s.MinWidth(0),
 	)
-	versionStyle   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-	bulletStyle    = s.Of(s.FontSize(12), s.TextColor(s.Palette.Accent))
-	itemStyle      = s.Of(s.FontSize(12), s.TextColor(s.Palette.Text))
-	resultBoxStyle = s.Of(
+	versionStyle      = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+	updateStatusStyle = s.Of(s.FontSize(12), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+	bulletStyle       = s.Of(s.FontSize(12), s.TextColor(s.Palette.Accent))
+	itemStyle         = s.Of(s.FontSize(12), s.TextColor(s.Palette.Text))
+	resultBoxStyle    = s.Of(
 		s.Direction(s.Vertical),
 		s.Gap(6),
 		s.Padding(12),
@@ -155,6 +156,7 @@ var tabHints = []string{
 	"注册表清理 · 只扫描并修复可明确判定为无效的引用",
 	"启动项 · 管理开机运行、计划任务、右键菜单处理程序与服务",
 	"浏览器插件 · 策略变更需完全退出并重新打开浏览器后生效",
+	"软件设置 · 更新源与加速镜像，检查更新在窗口右下角",
 }
 
 // currentTabHint 返回页签下标对应的状态栏说明；越界时返回空字符串。
@@ -181,12 +183,12 @@ func (a *App) view() {
 		a.header()
 		ui.Divider()
 		ui.Column().Style(contentStyle).Children(func() {
-			labels := []string{"系统优化", "系统清理", "卸载程序", "注册表清理", "启动项", "浏览器插件"}
+			labels := []string{"系统优化", "系统清理", "卸载程序", "注册表清理", "启动项", "浏览器插件", "软件设置"}
 			tabs := ui.Tabs(a.tab, labels...)
 			for i := range labels {
 				tabs.Choice(i).Style(navTabStyle).Draw(nil)
 			}
-			ui.TabPanels(a.tab, a.systemPanel, a.cleanPanel, a.uninstallPanel, a.registryPanel, a.startupPanel, a.browserPanel)
+			ui.TabPanels(a.tab, a.systemPanel, a.cleanPanel, a.uninstallPanel, a.registryPanel, a.startupPanel, a.browserPanel, a.settingsPanel)
 		})
 		ui.Divider()
 		a.footer()
@@ -222,6 +224,9 @@ func (a *App) footer() {
 			ui.Spinner().Style(s.Of(s.Width(14), s.Height(14))).Label("处理中")
 		})
 		ui.Text(a.status).Style(statusStyle)
+		// 检查更新入口：状态文字随检查结果变化，有更新时点击弹确认框。
+		// 空地址的 Link 只承载点击动作；文字用信号绑定随检查结果变化。
+		ui.Link(a.updateStatusText, "").OnClick(a.onUpdateStatus).Style(updateStatusStyle)
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true))).Children(func() {
 			ui.Text("作者：").Style(versionStyle)
 			ui.Link("abluns", "https://www.aimole.cn").Style(versionStyle)
