@@ -814,9 +814,14 @@ func setStaticVerbEnabled(item Item, enabled bool) error {
 }
 
 // menuRootForPath 按登记路径判断右键菜单登记在 HKCU 还是 HKLM：
-// HKCU 的登记路径以 software\classes\ 开头，其余在 HKLM。
+// HKLM 的登记路径形如 SOFTWARE\Classes\…（HKLM 根下本就无 Software 前缀的
+// 只有一种形态），HKCU 的是 Software\Classes\…；两者小写化后前缀相同，
+// 不能用前缀区分——HKLM 路径误判成 HKCU 后 DeleteTree 打不开键、
+// ErrNotExist 被吞，Delete 会静默返回 nil 而键原封不动。
+// 因此用「SOFTWARE\ 开头且非 Software\」区分：HKCU 登记路径恒以
+// Software\ 开头，HKLM 登记路径恒以 SOFTWARE\ 开头。
 func menuRootForPath(path string) registry.Key {
-	if strings.HasPrefix(strings.ToLower(path), `software\classes\`) {
+	if strings.HasPrefix(path, `Software\`) {
 		return registry.CURRENT_USER
 	}
 	return registry.LOCAL_MACHINE
