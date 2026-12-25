@@ -13,7 +13,7 @@ import (
 	"com.aimole/winsetting/internal/winreg"
 )
 
-// cleanFileRule 对应 CCleaner 规则文件里的一条 FileKey：
+// cleanFileRule 描述一条按规则文件组织的清理目标：
 // 扫描 Dir 下匹配 Patterns 的文件，Recurse 为真时递归子目录，
 // RemoveSelf 为真时清空后连同目录本身一起删除（REMOVESELF）。
 type cleanFileRule struct {
@@ -24,7 +24,7 @@ type cleanFileRule struct {
 	Skip       func(path string, isDir bool) bool
 }
 
-// cleanRegValueRule 对应 CCleaner 规则里针对具体注册表值的清理项。
+// cleanRegValueRule 描述针对具体注册表值的清理项。
 type cleanRegValueRule struct {
 	Root     registry.Key
 	RootName string
@@ -32,7 +32,7 @@ type cleanRegValueRule struct {
 	Name     string
 }
 
-// ruleDir 展开规则路径里的环境变量（含 CCleaner 自有的 %SystemDirectory%、
+// ruleDir 展开规则路径里的环境变量（含 %SystemDirectory%、
 // %commonappdata%、%LocalLowAppData% 等写法）。
 func ruleDir(pattern string) string {
 	windowsDir := os.Getenv("SystemRoot")
@@ -288,7 +288,7 @@ func tempCleanDirs() []string {
 	return dirs
 }
 
-// memoryDumpRules 对齐 CCleaner「Memory Dumps」的四条规则。
+// memoryDumpRules 列出内存转储清理的四条规则。
 func memoryDumpRules() []cleanFileRule {
 	return []cleanFileRule{
 		fileRule(`%windir%`, false, "memory.dmp"),
@@ -298,14 +298,14 @@ func memoryDumpRules() []cleanFileRule {
 	}
 }
 
-// chkdskRules 对齐 CCleaner「Chkdsk File Fragments」：系统盘根目录的 File*.chk。
+// chkdskRules 清理系统盘根目录的 File*.chk 碎片。
 func chkdskRules() []cleanFileRule {
 	return []cleanFileRule{
 		fileRule(`%SystemDrive%\`, false, "File*.chk"),
 	}
 }
 
-// systemLogRules 对齐 CCleaner「Windows Log Files」的 37 条 FileKey 及 PFRO.log 排除项。
+// systemLogRules 列出 Windows 日志文件清理的 37 条规则及 PFRO.log 排除项。
 func systemLogRules() []cleanFileRule {
 	rules := []cleanFileRule{
 		fileRule(`%SystemDirectory%\wbem\Logs`, false, "*.log"),
@@ -360,7 +360,7 @@ func systemLogRules() []cleanFileRule {
 	return rules
 }
 
-// etlRules 对齐 CCleaner「Windows Event Trace Logs」的两条规则。
+// etlRules 列出 Windows 事件跟踪日志清理的两条规则。
 func etlRules() []cleanFileRule {
 	return []cleanFileRule{
 		fileRule(`%windir%\Logs`, true, "*.etl"),
@@ -368,7 +368,7 @@ func etlRules() []cleanFileRule {
 	}
 }
 
-// werFileRules 对齐 CCleaner「Windows Error Reporting」的 7 条文件规则。
+// werFileRules 列出 Windows 错误报告清理的 7 条文件规则。
 func werFileRules() []cleanFileRule {
 	elevated := fileRule(`%LocalAppData%\ElevatedDiagnostics`, false, "*")
 	elevated.RemoveSelf = true
@@ -383,7 +383,7 @@ func werFileRules() []cleanFileRule {
 	}
 }
 
-// werRegValueRules 对齐 CCleaner「Windows Error Reporting」的两条 RegKey 规则。
+// werRegValueRules 列出 Windows 错误报告清理的两条注册表值规则。
 func werRegValueRules() []cleanRegValueRule {
 	return []cleanRegValueRule{
 		{registry.CURRENT_USER, "HKCU", `Software\Microsoft\Windows\Windows Error Reporting\Debug`, "StoreLocation"},
@@ -391,7 +391,7 @@ func werRegValueRules() []cleanRegValueRule {
 	}
 }
 
-// driverLogRules 对齐 CCleaner「Driver Installation Log Files」。
+// driverLogRules 清理驱动程序安装日志文件。
 func driverLogRules() []cleanFileRule {
 	return []cleanFileRule{
 		fileRule(`%windir%\inf`, false, "setupapi.app.log"),
@@ -399,7 +399,7 @@ func driverLogRules() []cleanFileRule {
 	}
 }
 
-// deliveryOptimizationRules 对齐 CCleaner「Windows Delivery Optimization Files」。
+// deliveryOptimizationRules 清理 Windows 交付优化缓存文件。
 func deliveryOptimizationRules() []cleanFileRule {
 	const base = `%windir%\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization`
 	return []cleanFileRule{
@@ -409,14 +409,14 @@ func deliveryOptimizationRules() []cleanFileRule {
 	}
 }
 
-// notificationRules 对齐 CCleaner「Windows Notifications」：仅 wpnidm 下的 *.jpg。
+// notificationRules 清理 Windows 通知缓存：仅 wpnidm 下的 *.jpg。
 func notificationRules() []cleanFileRule {
 	return []cleanFileRule{
 		fileRule(`%LocalAppData%\Microsoft\Windows\Notifications\wpnidm`, false, "*.jpg"),
 	}
 }
 
-// networkUsageRules 对齐 CCleaner「Network Data Usage」：System32\sru 下的数据库文件。
+// networkUsageRules 清理网络数据使用记录：System32\sru 下的数据库文件。
 func networkUsageRules() []cleanFileRule {
 	return []cleanFileRule{
 		fileRule(`%SystemDirectory%\sru`, false, "*.dat"),
@@ -425,14 +425,14 @@ func networkUsageRules() []cleanFileRule {
 	}
 }
 
-// webCacheRules 对齐 CCleaner「Windows Web Cache」：CryptnetUrlCache 全部内容。
+// webCacheRules 清理 Windows 网络缓存：CryptnetUrlCache 全部内容。
 func webCacheRules() []cleanFileRule {
 	return []cleanFileRule{
 		fileRule(`%LocalLowAppData%\Microsoft\CryptnetUrlCache`, true, "*"),
 	}
 }
 
-// iisLogRules 对齐 CCleaner「IIS Log Files」：仅当注册了 w3svc 服务时清理
+// iisLogRules 清理 IIS 站点日志：仅当注册了 w3svc 服务时清理
 // System32\LogFiles（排除 SCM 开头的路径）与 inetpub\logs\LogFiles。
 func iisLogRules() []cleanFileRule {
 	if !winreg.Exists(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\w3svc`) {
@@ -452,7 +452,7 @@ func iisLogRules() []cleanFileRule {
 	}
 }
 
-// userAssistCountKeys 对齐 CCleaner「User Assist History」的 4 个 GUID Count 项。
+// userAssistCountKeys 列出用户协助历史清理的 4 个 GUID Count 项。
 var userAssistCountKeys = []string{
 	`Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{5E6AB780-7743-11CF-A12B-00AA004AE837}\Count`,
 	`Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{75048700-EF1F-11D0-9888-006097DEACF9}\Count`,
@@ -460,7 +460,7 @@ var userAssistCountKeys = []string{
 	`Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{F4E57C4B-2036-45F0-A9AB-443BCFE33D9F}\Count`,
 }
 
-// windowCacheKeys 对齐 CCleaner「Window Size/Location Cache」的两个注册表项。
+// windowCacheKeys 列出窗口位置缓存清理的两个注册表项。
 var windowCacheKeys = []string{
 	`Software\Microsoft\Windows\CurrentVersion\Explorer\StreamMRU`,
 	`Software\Microsoft\Windows\CurrentVersion\Explorer\Streams`,

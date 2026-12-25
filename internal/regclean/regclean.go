@@ -357,7 +357,7 @@ func scanExtensions() []Finding {
 		}
 		findings = append(findings, findingFor(CatExtensions, label, "HKCU", path, "", true, "扩展名指向不存在的程序标识："+progID))
 	}
-	// CCleaner 同时把 Classes 下没有任何值或子项的空项归入未使用的文件扩展名。
+	// Classes 下没有任何值或子项的空项同样按未使用的文件扩展名清理。
 	// 保留常见的系统类容器名称，避免把空的合并视图/系统占位项当作残留。
 	reserved := map[string]bool{
 		"clsid": true, "interface": true, "typelib": true, "appid": true,
@@ -421,6 +421,41 @@ func scanAppPaths() []Finding {
 			}
 			if !appExeExists(exe) {
 				findings = append(findings, findingFor(CatAppPaths, label, item.rootName, path, "", true, "登记的程序路径不存在："+exe))
+			}
+		}
+	}
+	// 兼容性助手 Persisted 登记：程序卸载后值名指向的 exe 已不存在，
+	// 与常见清理工具的「应用程序路径问题」同类。
+	findings = append(findings, scanCompatibilityAssistant()...)
+	return findings
+}
+
+// scanCompatibilityAssistant 扫描兼容性助手的 Persisted 登记：
+// 值名是被登记程序的完整路径，程序卸载后该值成为残留。
+func scanCompatibilityAssistant() []Finding {
+	label := "软件路径"
+	base := `Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant`
+	targets := []struct {
+		root     registry.Key
+		rootName string
+		path     string
+	}{
+		{registry.CURRENT_USER, "HKCU", base + `\Persisted`},
+		{registry.CURRENT_USER, "HKCU", base + `\Store`},
+	}
+	var findings []Finding
+	for _, item := range targets {
+		names, err := winreg.ValueNames(item.root, item.path)
+		if err != nil {
+			continue
+		}
+		for _, name := range names {
+			if !looksLikePath(name) {
+				continue
+			}
+			resolved := expandPath(name)
+			if resolved != "" && !fileExists(resolved) {
+				findings = append(findings, findingFor(CatAppPaths, label, item.rootName, item.path, name, false, "登记的程序已不存在："+resolved))
 			}
 		}
 	}
@@ -713,7 +748,7 @@ func scanUninstaller() []Finding {
 			findings = append(findings, findingFor(CatUninstaller, label, item.rootName, path, "", true, "卸载程序不存在："+missing))
 		}
 	}
-	// CCleaner 的「无效的软件」还会清理 Software 根下完全空白的软件项。
+	// 「无效的软件」还会清理 Software 根下完全空白的软件项。
 	reserved := map[string]bool{
 		"classes": true, "clients": true, "microsoft": true, "policies": true,
 		"registeredapplications": true, "windows": true, "wow6432node": true,

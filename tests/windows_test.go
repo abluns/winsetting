@@ -278,7 +278,7 @@ func TestTweakStateReadsDoNotPanic(t *testing.T) {
 }
 
 // TestListContextMenusCoversBothExtensionPoints 校验右键菜单扫描同时覆盖
-// COM 处理器与静态动词两类官方扩展点，且按 CCleaner 口径排除系统内置项。
+// COM 处理器与静态动词两类官方扩展点，且排除系统内置项。
 func TestListContextMenusCoversBothExtensionPoints(t *testing.T) {
 	items := startup.ListContextMenus()
 	var com, static int
@@ -296,9 +296,9 @@ func TestListContextMenusCoversBothExtensionPoints(t *testing.T) {
 			com++
 		}
 		if item.Builtin {
-			t.Errorf("CCleaner 口径不列系统内置项，%q 被标记为内置却出现在结果里", item.Key)
+			t.Errorf("系统内置项 %q 不应出现在扫描结果里", item.Key)
 		}
-		// Detail 应为 CCleaner 风格的对象类别（File/Directory/Drive/Folder）。
+		// Detail 应为对象类别（File/Directory/Drive/Folder）。
 		switch item.Detail {
 		case "File", "Directory", "Drive", "Folder":
 		default:

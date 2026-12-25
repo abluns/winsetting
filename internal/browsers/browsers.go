@@ -282,7 +282,7 @@ func ListExtensionsFor(b Browser) []Item {
 			}
 			id := entry.Name()
 			// 浏览器内置组件（如 Chrome 网上应用店付款系统）不对应用户安装的扩展，
-			// 与 CCleaner 一致不列入插件列表。
+			// 无有效扩展登记的浏览器不列入插件列表。
 			if extensionIsBuiltin(kind, profile, id) {
 				continue
 			}

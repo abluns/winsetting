@@ -144,7 +144,7 @@ func filterMissingPathEntries(value string) (string, int) {
 	return strings.Join(kept, ";"), removed
 }
 
-// downloadExtGroups 与 CCleaner「Download Files」五个分类的扩展名列表保持一致。
+// downloadExtGroups 是下载文件清理的五个分类扩展名列表。
 var downloadExtGroups = map[string]map[string]bool{
 	"apps":      extSet(".exe", ".msi", ".apk", ".jar"),
 	"archives":  extSet(".zip", ".7z", ".rar", ".tar", ".pa", ".lzh", ".bh", ".cab", ".mar", ".sfx"),

@@ -179,7 +179,7 @@ func ListTasks() []Item {
 		state := strings.TrimSpace(row[11])
 		user := strings.TrimSpace(row[14])
 		// Windows 自带任务和以 SYSTEM 等系统账户、用户组或其他账户运行的任务
-		// 不属于当前用户的启动管理范围，默认隐藏，与 CCleaner 的展示口径一致。
+		// 不属于当前用户的启动管理范围，默认隐藏。
 		builtin := isBuiltinTaskName(name) || !taskRunsForCurrentUser(user)
 		if author == "" || author == "N/A" {
 			author = ""
@@ -221,7 +221,7 @@ func isDisabledText(value string) bool {
 
 // isBuiltinTaskName 判断计划任务是否为 Windows 自带任务。
 // 系统自带任务统一登记在 \Microsoft\ 路径下，第三方任务在根路径或厂商目录，
-// 与 CCleaner 只重点展示第三方任务的口径保持一致。
+// 只重点展示第三方任务的口径。
 func isBuiltinTaskName(name string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), `\microsoft\`)
 }
@@ -264,7 +264,7 @@ type menuEntry struct {
 	builtin bool
 }
 
-// ListContextMenus 按 CCleaner 的口径枚举右键菜单：
+// ListContextMenus 按对象类别枚举右键菜单：
 // 只扫 File(*)、Directory、Drive、Folder 四类对象，COM 处理器与静态动词
 // 逐条列出不按 CLSID 合并，并排除 Windows 系统内置项。
 // 一个条目一行，键值列为注册键名/动词名，程序列为 DLL 或命令。
@@ -341,7 +341,7 @@ func ListContextMenus() []Item {
 	return items
 }
 
-// menuClassOrder 是右键菜单登记类别的固定展示顺序（CCleaner 口径的四类对象）。
+// menuClassOrder 是右键菜单登记类别的固定展示顺序（四类对象）。
 var menuClassOrder = []string{
 	`*`,
 	`Directory`,
@@ -349,7 +349,7 @@ var menuClassOrder = []string{
 	`Folder`,
 }
 
-// menuClassLabel 把注册表类别名映射成 CCleaner 风格的展示名。
+// menuClassLabel 把注册表类别名映射成展示名（* 显示为 File）。
 func menuClassLabel(class string) string {
 	if class == `*` {
 		return "File"

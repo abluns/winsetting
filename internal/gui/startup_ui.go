@@ -149,7 +149,7 @@ func (a *App) filteredStartupItems() []startup.Item {
 	list := a.currentStartupItems()
 	// 计划任务页默认隐藏 Windows 自带的 Microsoft 任务，服务页默认隐藏
 	// Windows 自带服务，均可用工具栏开关切换显示全部；
-	// 右键菜单页按 CCleaner 口径只列第三方项，无需开关。
+	// 右键菜单页只列第三方项，无需开关。
 	hideBuiltin := false
 	switch a.startupTab.Get() {
 	case 1:
