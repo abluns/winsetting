@@ -1,11 +1,13 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // 软件设置（更新源、镜像等）的落盘重试参数。杀毒软件实时扫描、其他进程短暂
@@ -15,53 +17,61 @@ const (
 	settingWriteBackoff  = 50 * time.Millisecond
 )
 
-// SettingPath 返回软件设置文件路径：%AppData%\com.aimole.winsetting\settings.ini。
+// SettingPath 返回软件配置路径：%AppData%\com.aimole.winsetting\config.toml。
 func SettingPath() (string, error) {
 	dir, err := Dir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "settings.ini"), nil
+	return filepath.Join(dir, "config.toml"), nil
 }
 
-// ReadSettings 读取 key=value 形式的设置文件；# 或 ; 开头的行是注释。
-// 文件不存在或解析失败按缺键处理，返回空 map 也合法。
+// ReadSettings 读取 TOML 配置为字符串键值对。文件不存在或解析失败按缺键处理，
+// 返回空 map 也合法。
 func ReadSettings(path string) map[string]string {
 	kv := map[string]string{}
-	data, err := os.ReadFile(path)
-	if err != nil {
+	var raw map[string]any
+	if _, err := toml.DecodeFile(path, &raw); err != nil {
 		return kv
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		kv[strings.TrimSpace(key)] = strings.TrimSpace(value)
+	for k, v := range raw {
+		kv[k] = tomlText(v)
 	}
 	return kv
 }
 
-// WriteSettings 把设置全量落盘为 key=value，按键排序保证重复生成字节稳定。
+// WriteSettings 把配置全量落盘为 TOML；BurntSushi/toml 对 map 按键排序，重复
+// 生成的文件字节稳定。
 func WriteSettings(path string, kv map[string]string) error {
-	keys := make([]string, 0, len(kv))
-	for k := range kv {
-		keys = append(keys, k)
+	doc := make(map[string]any, len(kv))
+	for k, v := range kv {
+		doc[k] = v
 	}
-	sort.Strings(keys)
 	var b strings.Builder
-	b.WriteString("# WinSetting 软件设置（程序自动生成，可手工编辑；缺失或非法的项回退默认值）\n")
-	for _, k := range keys {
-		b.WriteString(k)
-		b.WriteString("=")
-		b.WriteString(kv[k])
-		b.WriteString("\n")
+	b.WriteString("# WinSetting 配置文件（TOML，程序自动生成，可手工编辑；缺失或非法的项回退默认值）\n")
+	if err := toml.NewEncoder(&b).Encode(doc); err != nil {
+		return err
 	}
 	return writeSettingFile(path, b.String())
+}
+
+// tomlText 把 TOML 原生值还原成程序内部使用的文本。
+func tomlText(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case int64:
+		return fmt.Sprintf("%d", x)
+	case float64:
+		return fmt.Sprintf("%g", x)
+	case bool:
+		if x {
+			return "1"
+		}
+		return "0"
+	default:
+		return fmt.Sprint(v)
+	}
 }
 
 // writeSettingFile 先写同目录临时文件再原子替换，被短暂占用时按退避重试。
@@ -84,7 +94,7 @@ func writeSettingFile(path, content string) error {
 // writeSettingAtomic 用同目录临时文件 + rename 原子替换目标：临时文件必须与
 // 目标同卷才能 rename，因此建在目标目录内。
 func writeSettingAtomic(path, content string) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".settings-*.tmp")
+	f, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
 	if err != nil {
 		return err
 	}

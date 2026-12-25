@@ -30,7 +30,6 @@ const (
 var (
 	shell32 = windows.NewLazySystemDLL("shell32.dll")
 
-	procShellExecute      = shell32.NewProc("ShellExecuteW")
 	procShellExecuteEx    = shell32.NewProc("ShellExecuteExW")
 	procSHChangeNotify    = shell32.NewProc("SHChangeNotify")
 	procSHEmptyRecycleBin = shell32.NewProc("SHEmptyRecycleBinW")

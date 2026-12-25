@@ -3,6 +3,7 @@ module com.aimole/winsetting
 go 1.27.5
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/egoist/mygo v1.0.0-beta.13
 	golang.org/x/sys v0.50.0
 )

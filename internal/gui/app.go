@@ -103,15 +103,19 @@ type App struct {
 	latestRelease      *update.Release
 	latestSource       update.Source
 	updateLastCheck    time.Time
-	installedRelease   string // 最近一次成功安装的 tag（settings.ini）
+	installedRelease   string // 最近一次成功安装的 tag（config.toml）
 	installedReleaseAt string // 该 tag 的发布时间（RFC3339）
 	updateCancel       context.CancelFunc
 	downloadProg       int64
 	downloadTotal      int64
+	updateDlgOpen      *ui.Signal[bool]
+	updateCancelling   bool
+	updatePhase        string
 
 	confirmOpen    *ui.Signal[bool]
 	confirmTitle   *ui.Signal[string]
 	confirmMessage *ui.Signal[string]
+	confirmLabel   string
 	confirmAction  func()
 	renameOpen     *ui.Signal[bool]
 	renameName     *ui.Signal[string]
@@ -163,9 +167,11 @@ func New(logger *log.Logger, version, osName string) *App {
 		settingsTab:      ui.NewSignal(0),
 		optUpdateSource:  ui.NewSignal(0),
 		optMirrors:       ui.NewSignal(""),
+		updateDlgOpen:    ui.NewSignal(false),
 		confirmOpen:      ui.NewSignal(false),
 		confirmTitle:     ui.NewSignal(""),
 		confirmMessage:   ui.NewSignal(""),
+		confirmLabel:     "确认执行",
 		renameOpen:       ui.NewSignal(false),
 		renameName:       ui.NewSignal(""),
 	}
@@ -255,10 +261,16 @@ func (a *App) update(fn func()) {
 
 // toast 显示窗口底部的短暂提示，只在主线程调用。
 func (a *App) toast(title, desc string, isError bool) {
+	a.toastID("", title, desc, isError)
+}
+
+// toastID 按固定 ID 弹出或刷新一条 toast：同 ID 重复调用会原位更新文案并
+// 重新计时，不叠加多条，适合冷却剩余秒数这类反复刷新的提示。
+func (a *App) toastID(id, title, desc string, isError bool) {
 	if a.ctx == nil {
 		return
 	}
-	t := ui.Toast{Title: title, Description: desc, Timeout: 5 * time.Second}
+	t := ui.Toast{ID: id, Title: title, Description: desc, Timeout: 5 * time.Second}
 	if isError {
 		t.Type = "error"
 		t.Timeout = 7 * time.Second
@@ -467,7 +479,7 @@ func formatBytes(n int64) string {
 	return fmt.Sprintf("%d B", n)
 }
 
-// loadSettings 启动时从 settings.ini 回填更新设置：非法值回退默认。
+// loadSettings 启动时从 config.toml 回填更新设置：非法值回退默认。
 func (a *App) loadSettings() {
 	path, err := config.SettingPath()
 	if err != nil {
@@ -551,6 +563,7 @@ func (a *App) resetUpdateCheck() {
 	a.updateNoRelease = false
 	a.updateErr = ""
 	a.latestRelease = nil
+	a.updateLastCheck = time.Time{}
 }
 
 // checkUpdate 点页脚「检查更新」时查询最新发行版。冷却期内重复点击不发起请求；
@@ -561,7 +574,7 @@ func (a *App) checkUpdate() {
 	}
 	if remain := params.UpdateCheckCooldown - time.Since(a.updateLastCheck); remain > 0 {
 		secs := int((remain + time.Second - 1) / time.Second)
-		a.toast("请稍后再试", fmt.Sprintf("刚检查过更新，剩余 %d 秒", secs), false)
+		a.toastID("update-cooldown", "请稍后再试", fmt.Sprintf("刚检查过更新，剩余 %d 秒", secs), false)
 		return
 	}
 	a.updateLastCheck = time.Now()
@@ -595,6 +608,9 @@ func (a *App) checkUpdate() {
 				a.latestRelease = rel
 				installedAt, _ := time.Parse(time.RFC3339, a.installedReleaseAt)
 				a.updateAvailable = update.IsNewer(rel, a.version, a.installedRelease, installedAt)
+				if !a.updateAvailable {
+					a.toastID("update-result", "已是最新版本", "当前版本 v"+a.version+" 已是最新", false)
+				}
 			}
 			a.win.Invalidate()
 		})
@@ -609,12 +625,12 @@ func (a *App) updateStatusText() string {
 	case a.updateDownloading:
 		return "正在下载更新…"
 	case a.updateErr != "":
-		return "检查更新失败，点击重试"
+		return "检查更新失败"
 	case a.updateNoRelease:
 		return "仓库还没有发布版本"
 	case a.latestRelease != nil && a.updateAvailable:
 		latest, _ := update.ParseVersion(a.latestRelease.TagName)
-		return fmt.Sprintf("发现新版本 %s，点击更新", latest.String())
+		return fmt.Sprintf("发现新版本 %s，点击下载更新", latest.String())
 	case a.updateChecked:
 		return "已是最新版本"
 	default:
@@ -628,7 +644,7 @@ func (a *App) onUpdateStatus() {
 		return
 	}
 	if a.updateAvailable {
-		a.ask(titleOfUpdate(a.latestRelease), "将从 "+update.SourceName(a.latestSource)+" 下载新版，校验 SHA256 通过后关闭并重启软件。\n\n更新前请保存正在编辑的内容。", a.beginUpdateDownload)
+		a.askWithLabel(titleOfUpdate(a.latestRelease), "将从 "+update.SourceName(a.latestSource)+" 下载新版，校验 SHA256 通过后关闭并重启软件。\n\n更新前请保存正在编辑的内容。", "下载并安装", a.beginUpdateDownload)
 		return
 	}
 	a.checkUpdate()
@@ -674,6 +690,10 @@ func (a *App) beginUpdateDownload() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.updateCancel = cancel
 	a.updateDownloading = true
+	a.updateCancelling = false
+	a.updateDlgOpen.Set(true)
+	a.updatePhase = "download"
+	a.downloadProg, a.downloadTotal = 0, 0
 	win := a.win
 	go func() {
 		want, err := a.updates.Checksum(ctx, rel, exeAsset)
@@ -686,12 +706,12 @@ func (a *App) beginUpdateDownload() {
 			})
 		}
 		if err == nil {
+			win.Update(func() { a.updatePhase = "verify"; a.win.Invalidate() })
 			err = update.VerifySHA256(dest, want)
 		}
 		if err != nil {
 			win.Update(func() {
-				a.updateDownloading = false
-				a.updateCancel = nil
+				a.resetUpdateState()
 				_ = os.RemoveAll(dir)
 				if errors.Is(err, context.Canceled) {
 					a.toast("已取消更新", "下载已取消，未改动程序", false)
@@ -702,6 +722,8 @@ func (a *App) beginUpdateDownload() {
 			})
 			return
 		}
+		win.Update(func() { a.updatePhase = "apply"; a.win.Invalidate() })
+		time.Sleep(600 * time.Millisecond) // 让界面显示「校验通过，正在安装」
 		win.Update(func() { a.applyDownloadedUpdate(rel, dest) })
 	}()
 }
@@ -710,7 +732,7 @@ func (a *App) beginUpdateDownload() {
 func (a *App) applyDownloadedUpdate(rel *update.Release, newExe string) {
 	exe, err := os.Executable()
 	if err != nil {
-		a.updateDownloading = false
+		a.resetUpdateState()
 		a.toast("安装更新失败", err.Error()+"\n新版已下载到："+newExe, true)
 		return
 	}
@@ -719,7 +741,7 @@ func (a *App) applyDownloadedUpdate(rel *update.Release, newExe string) {
 		releasedAt = rel.CreatedAt.Format(time.RFC3339)
 	}
 	if err := apply.LaunchApply(newExe, exe, rel.TagName, releasedAt); err != nil {
-		a.updateDownloading = false
+		a.resetUpdateState()
 		a.toast("安装更新失败", err.Error()+"\n新版已下载到："+newExe, true)
 		return
 	}
@@ -729,14 +751,47 @@ func (a *App) applyDownloadedUpdate(rel *update.Release, newExe string) {
 
 // cancelUpdate 请求取消下载，已下载部分随临时目录删除。
 func (a *App) cancelUpdate() {
-	if a.updateCancel == nil {
+	if a.updateCancel == nil || a.updateCancelling {
 		return
 	}
+	a.updateCancelling = true
 	a.updateCancel()
+	if a.win != nil {
+		a.win.Invalidate()
+	}
 }
 
-// downloadProgressValue 进度条取值 0~1；总量未知时用 0。
-func (a *App) downloadProgressValue() float64 {
+// resetUpdateState 清理下载态。
+func (a *App) resetUpdateState() {
+	a.updateDownloading = false
+	a.updateDlgOpen.Set(false)
+	a.updatePhase = ""
+	a.updateCancel = nil
+	a.updateCancelling = false
+}
+
+// updateProgressText 下载进度弹框状态行。
+func (a *App) updateProgressText() string {
+	if a.updateCancelling {
+		return "正在取消更新…"
+	}
+	switch a.updatePhase {
+	case "download":
+		if a.downloadTotal > 0 {
+			return fmt.Sprintf("正在下载 %s / %s", formatBytes(a.downloadProg), formatBytes(a.downloadTotal))
+		}
+		return "正在下载新版安装包…"
+	case "verify":
+		return "正在校验 SHA256…"
+	case "apply":
+		return "校验通过，正在关闭并安装…"
+	default:
+		return "准备更新…"
+	}
+}
+
+// updateProgressValue 进度条取值 0~1；总量未知时用 0。
+func (a *App) updateProgressValue() float64 {
 	if a.downloadTotal <= 0 {
 		return 0
 	}

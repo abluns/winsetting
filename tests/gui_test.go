@@ -85,7 +85,7 @@ func TestAllTabsOpen(t *testing.T) {
 	}
 }
 
-// TestTabStatusHint 校验切换页签时左下角状态栏同步展示当前页说明。
+// TestTabStatusHint 校验切换页签时页脚状态栏同步展示当前页说明。
 func TestTabStatusHint(t *testing.T) {
 	tt := newTestUI(t)
 	tabs := []struct{ name, hint string }{
@@ -110,7 +110,7 @@ func TestTabStatusHint(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Errorf("切换到 %q 后，左下角状态栏缺少以 %q 开头的说明", tab.name, tab.hint)
+			t.Errorf("切换到 %q 后，页脚状态栏缺少以 %q 开头的说明", tab.name, tab.hint)
 		}
 	}
 }

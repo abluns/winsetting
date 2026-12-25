@@ -670,9 +670,9 @@ func SetEnabled(item Item, enabled bool) error {
 	case KindIE:
 		return setIEEnabled(item, enabled)
 	case "firefox":
-		return errors.New("Firefox 扩展请在浏览器的扩展管理页中启用或禁用")
+		return errors.New("请在 Firefox 的扩展管理页中启用或禁用扩展")
 	case "safari":
-		return errors.New("Safari 不支持在此管理中修改扩展")
+		return errors.New("该浏览器（Safari）不支持在此管理中修改扩展")
 	}
 	if policyBlocklistSupported(item.Kind) || isChromiumKind(item.Kind) {
 		return setExtensionEnabled(item, enabled)
@@ -794,7 +794,7 @@ func Delete(item Item) error {
 	case "firefox":
 		return deleteFirefoxExtension(item)
 	case "safari":
-		return errors.New("Safari 不支持在此管理中删除扩展")
+		return errors.New("该浏览器（Safari）不支持在此管理中删除扩展")
 	}
 	if policyBlocklistSupported(item.Kind) || isChromiumKind(item.Kind) {
 		return deleteExtension(item)

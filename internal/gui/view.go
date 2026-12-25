@@ -116,22 +116,8 @@ var (
 		s.Grow(1),
 		s.MinWidth(0),
 	)
-	versionStyle      = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-	updateStatusStyle = s.Of(s.FontSize(12), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-	bulletStyle       = s.Of(s.FontSize(12), s.TextColor(s.Palette.Accent))
-	itemStyle         = s.Of(s.FontSize(12), s.TextColor(s.Palette.Text))
-	resultBoxStyle    = s.Of(
-		s.Direction(s.Vertical),
-		s.Gap(6),
-		s.Padding(12),
-		s.Radius(10),
-		s.Width(s.Fill),
-		s.Background(s.Palette.Background),
-		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
-	)
+	versionStyle     = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	resultTitleStyle = s.Of(s.FontSize(12), s.FontWeight(s.Semibold))
-	resultTextStyle  = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.55))
 	tablePageStyle   = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical), s.Gap(10), s.Padding(0, 0, 8, 0))
 	toolbarStyle     = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.Width(s.Fill), s.NoShrink(true))
 	tableWrapStyle   = s.Of(
@@ -148,7 +134,7 @@ var (
 	tableNoteStyle     = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 )
 
-// tabHints 是切换页签时左下角状态栏展示的当前页说明。
+// tabHints 是切换页签时页脚状态栏展示的当前页说明。
 var tabHints = []string{
 	"系统优化 · 右键菜单与资源管理器设置，部分操作需管理员权限",
 	"系统清理 · 勾选后先扫描结果，确认后再执行清理",
@@ -224,9 +210,6 @@ func (a *App) footer() {
 			ui.Spinner().Style(s.Of(s.Width(14), s.Height(14))).Label("处理中")
 		})
 		ui.Text(a.status).Style(statusStyle)
-		// 检查更新入口：状态文字随检查结果变化，有更新时点击弹确认框。
-		// 空地址的 Link 只承载点击动作；文字用信号绑定随检查结果变化。
-		ui.Link(a.updateStatusText, "").OnClick(a.onUpdateStatus).Style(updateStatusStyle)
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true))).Children(func() {
 			ui.Text("作者：").Style(versionStyle)
 			ui.Link("abluns", "https://www.aimole.cn").Style(versionStyle)
@@ -234,7 +217,23 @@ func (a *App) footer() {
 				ui.Text(" · v" + a.version).Style(versionStyle)
 			}
 		})
+		// 检查更新入口：状态文字随检查结果变化，有更新时点击弹确认框。
+		// 空地址的 Link 只承载点击动作；文字用信号绑定随检查结果变化。
+		ui.Link(a.updateStatusText, "").OnClick(a.onUpdateStatus).
+			Style(s.Of(s.FontSize(12), s.NoShrink(true), s.TextColor(a.updateStatusColor())))
 	})
+}
+
+// updateStatusColor 更新状态文字配色：异常红、有新版本强调色、其余次要色。
+func (a *App) updateStatusColor() s.Color {
+	switch {
+	case a.updateErr != "":
+		return s.Palette.Danger
+	case a.latestRelease != nil && a.updateAvailable:
+		return s.Palette.Accent
+	default:
+		return s.Palette.TextMuted
+	}
 }
 
 func card(title, desc string, body func()) {
@@ -265,11 +264,4 @@ func (a *App) toggleSwitch(sig *ui.Signal[bool], label string, onChange func()) 
 		Label(label).
 		Disabled(func() bool { return a.busy.Get() }).
 		OnChange(onChange)
-}
-
-func bulletItem(text string) {
-	ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
-		ui.Text("•").Style(bulletStyle)
-		ui.Text(text).Style(itemStyle)
-	})
 }

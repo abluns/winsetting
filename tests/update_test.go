@@ -118,7 +118,7 @@ func TestLatestFromSourceBase(t *testing.T) {
 }
 
 func TestSettingsRoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.ini")
+	path := filepath.Join(t.TempDir(), "config.toml")
 	kv := config.ReadSettings(path)
 	if len(kv) != 0 {
 		t.Fatal("不存在的设置文件应返回空 map")

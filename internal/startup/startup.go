@@ -254,16 +254,6 @@ func taskRunsForCurrentUser(runAs string) bool {
 	return value == machine+`\`+current || account == current
 }
 
-// menuEntry 汇总一个右键菜单 COM 处理器的全部登记点。
-type menuEntry struct {
-	paths   []string
-	clsid   string
-	display string
-	dll     string
-	version winapi.FileVersion
-	builtin bool
-}
-
 // ListContextMenus 按对象类别枚举右键菜单：
 // 只扫 File(*)、Directory、Drive、Folder 四类对象，COM 处理器与静态动词
 // 逐条列出不按 CLSID 合并，并排除 Windows 系统内置项。

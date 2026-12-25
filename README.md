@@ -15,14 +15,14 @@
 | 注册表清理 | 12 个类别默认全部勾选；「软件路径」覆盖 App Paths 登记与兼容性助手 Persisted/Store 登记（程序卸载后指向不存在 exe 的残留）；扫描后结果表格支持全选复选框与修复所选；只处理可明确判定为无效的引用 |
 | 启动项 | Windows（Run）、计划任务、右键菜单、Windows 服务四个页签。右键菜单只扫 File(`*`)、Directory、Drive、Folder 四类对象，COM 处理器（`shellex\ContextMenuHandlers`）与第三方静态动词（`shell\<verb>\command`、含级联子菜单）逐条列出、排除 Windows 系统内置项；支持搜索、排序、启用、禁用、删除，禁用 COM 项走系统 `Shell Extensions\Blocked` 列表，禁用静态动词写 `ProgrammaticAccessOnly` 属性，均为可逆的官方机制。计划任务默认隐藏 Windows 自带的 Microsoft 任务和以 SYSTEM 等系统账户运行的任务，只显示与当前用户相关的任务，可用「隐藏系统自带任务」开关切换显示全部（高级模式）；Windows 服务默认隐藏 svchost 宿主服务、Windows 目录下的系统服务与微软发行商的组件服务（如 Office Source Engine、Windows Media Player 网络共享），只显示用户自主安装的第三方服务，可用「隐藏系统自带服务」开关切换显示全部（高级模式） |
 | 浏览器插件 | 按本机 exe 与用户数据目录**动态探测**已安装浏览器并生成页签，不写死浏览器列表；支持搜索、排序、启用、禁用、删除。Chrome / Edge / Brave / Vivaldi / Opera 与 IE 加载项支持在此启用/禁用（Chromium 系走官方 Blocklist 策略）；QQ / 搜狗 / 傲游 / 360 系分支浏览器的策略键不公开，Firefox 扩展由浏览器自身管理，这两类支持枚举与删除，启用/禁用请到浏览器扩展页操作 |
-| 软件设置 | 更新源（GitHub / GitCode 分段选择）与 CDN 加速镜像（仅更新源为 GitHub 时显示，逗号分隔的 HTTPS 地址，留空用默认镜像）；设置落盘 `%AppData%\com.aimole.winsetting\settings.ini`，非法值回退默认。检查更新在窗口右下角版本号旁，手动触发（30 秒冷却）：查询最新发行版，发现新版本时点击确认下载，SHA256 校验通过后由更新辅助进程覆盖 exe 并重启；请求先直连 GitHub，超时自动改走镜像，镜像不代理 API 时自动跳过 |
+| 软件设置 | 更新源（GitHub / GitCode 分段选择）与 CDN 加速镜像（仅更新源为 GitHub 时显示，逗号分隔的 HTTPS 地址，留空用默认镜像）；配置落盘 `%AppData%\com.aimole.winsetting\config.toml`（TOML），非法值回退默认。检查更新在窗口右下角，手动触发（30 秒冷却）：查询最新发行版，发现新版本时点击确认下载，SHA256 校验通过后由更新辅助进程覆盖 exe 并重启；请求先直连 GitHub，超时自动改走镜像，镜像不代理 API 时自动跳过 |
 
 所有“全选”均为 MyGo 原生复选框：勾选即全选，再次点击即全不选；子项变化时自动同步勾选状态。
 
 ### 界面交互
 
 - 顶部 7 个页签为胶囊选中式（MyGo `ui.Tabs` 自绘样式），保留页签语义与切换。
-- 切换页签时左下角状态栏同步显示当前页说明；操作进行中显示进度，完成后恢复当前页说明（结果同时以 toast 呈现），错误信息会保留在状态栏。
+- 切换页签时页脚状态栏同步显示当前页说明；操作进行中显示进度，完成后恢复当前页说明（结果同时以 toast 呈现），错误信息会保留在状态栏。
 
 ### 浏览器探测与管理
 
@@ -58,16 +58,26 @@ Chromium 内核浏览器的插件列表只显示已安装浏览器的用户扩�
 ## 一键构建
 
 ```sh
-python build.py               # 结束正在运行的实例 → gofmt / vet / test → 用 go build 打包
-python build.py --skip-check  # 跳过 gofmt / vet / test
+python build.py                  # 版本号取自 mygo.json，执行完整检查与构建
+python build.py 0.1.1225         # 指定版本号（写入 exe 与校验文件）
+python build.py --fix            # 先自动 gofmt/goimports 再构建
+python build.py --skip-tests     # 跳过单元测试
+python build.py --skip-check     # 跳过格式、静态检查与单元测试
+python build.py --check          # 只跑检查与测试，不产出二进制
 ```
 
-产物：`dist\windows-amd64\WinSetting.exe`。脚本开头执行 `os.chdir(ROOT)`，所有路径均从
-`build.py` 所在目录派生，从任意工作目录调用都不会在其他位置生成产物。
+流程分 6 步：环境检查（Go 工具链、源文件、rsrc；结束正在运行的旧程序并确认产物可写）→
+依赖完整性（`go mod download` / `go mod verify`）→ 代码格式（gofmt，装了 goimports 在 `--fix`
+时一并整理）→ 静态检查（go vet，装了 staticcheck 也一并跑）→ 单元测试 → 构建与校验。
+脚本开头执行 `os.chdir(ROOT)`，所有路径均从 `build.py` 所在目录派生，从任意工作目录调用
+都不会在其他位置生成产物；交互式终端在结束前等待回车。
+
+产物：`dist\windows-amd64\WinSetting.exe` 与 `dist\windows-amd64\WinSetting.exe.sha256`。
 
 构建使用 `-tags=mygo_nowebview` 去掉 exe 里的 WebView2 加载代码；`build.py` 用纯标准库把
 `assets/icon.png` 缩放成 16/24/32/48/64/128/256 七种尺寸的 PNG 载荷 ICO，用 `rsrc`
-（需 `~/go/bin/rsrc.exe`，可用 `go install github.com/akavel/rsrc@latest` 安装）把图标与
+（自动查找 PATH、`GOPATH/bin` 与 `~/go/bin/rsrc.exe`，可用
+`go install github.com/akavel/rsrc@latest` 安装）把图标与
 `embed.manifest`（`requireAdministrator`、Common Controls 6、PerMonitorV2 DPI、UTF-8 代码页）
 注入 exe 资源段，并将 `RT_GROUP_ICON` 的资源 ID 设为 1 以匹配 MyGo 标题栏图标加载；链接时
 通过 `-X` 注入 `mygo.json` 的名称、版本与标识。中间文件 `rsrc_windows_amd64.syso` 会自动清理。
@@ -87,7 +97,7 @@ go build -tags=mygo_nowebview -trimpath -ldflags "-s -w -H=windowsgui" -o dist/w
 - 日志：`%AppData%\com.aimole.winsetting\winsetting.log`
 - MyGo 日志 / 缓存：`%AppData%\com.aimole.winsetting\logs`、`%LocalAppData%\com.aimole.winsetting`
 - 窗口位置和大小由 MyGo 的 `StateKey` 记住。
-- 界面页脚显示「作者：abluns」链接（https://www.aimole.cn）与当前版本号。
+- 界面页脚右侧依次显示「作者：abluns」链接（https://www.aimole.cn）、当前版本号与检查更新状态文字；点击检查更新后在页脚原地切换状态（检查中 / 已是最新版本 / 发现新版本 / 检查更新失败），已是最新时弹 toast 提示，有新版本时确认后显示下载进度弹框并可取消。
 
 ## 目录结构
 

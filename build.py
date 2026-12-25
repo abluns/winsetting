@@ -1,13 +1,31 @@
-"""一键构建 WinSetting。
+#!/usr/bin/env python3
+"""WinSetting 一键构建。
 
-    python build.py               # 结束正在运行的实例 → 检查 → 用 go build 打包
-    python build.py --skip-check  # 跳过 gofmt / vet / test
+用法：
+    python build.py                  # 版本号取自 mygo.json
+    python build.py 0.1.1225         # 指定版本号（写入 exe 与校验文件）
+    python build.py --fix            # 先自动 gofmt/goimports 再构建
+    python build.py --skip-tests     # 跳过单元测试，赶时间时用
+    python build.py --skip-check     # 跳过格式、静态检查与单元测试
+    python build.py --check          # 只跑到检查与测试，不产出二进制
 
-产物：dist\\windows-amd64\\WinSetting.exe
+流程：
+    1 环境检查         Go 工具链、源文件与 rsrc 资源工具；结束旧程序并确认产物可写
+    2 依赖完整性       go mod download 与 go mod verify
+    3 代码格式         gofmt 检查（--fix 时改写），可选 goimports
+    4 静态检查         go vet，装了 staticcheck 也一并跑
+    5 单元测试         go test ./...
+    6 构建与校验       生成图标资源、注入版本编译 exe，生成 SHA256 校验文件
+
+只在 Windows 上构建：产物固定为 dist/windows-amd64/WinSetting.exe（GUI 子系统）。
+退出码：0 成功，1 失败。交互式终端才等待回车，CI 或脚本调用不会卡住。
 """
 
+import hashlib
 import json
 import os
+import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -21,43 +39,283 @@ CONFIG = json.loads((ROOT / "mygo.json").read_text(encoding="utf-8"))
 APP_NAME = CONFIG["name"]
 EXE_NAME = f"{APP_NAME}.exe"
 OUTPUT = ROOT / "dist" / "windows-amd64" / EXE_NAME
+GO_MODULE = "com.aimole/winsetting"
 BUILD_TAG = "mygo_nowebview"  # 去掉 exe 里的 WebView2 加载代码
 ICON_PNG = ROOT / CONFIG["icon"]
 MANIFEST = ROOT / "embed.manifest"
 SYSO = ROOT / "rsrc_windows_amd64.syso"
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 
+# 版本号只接受 主.次.修订（可带 -后缀），与 mygo.json 的 大版本.小版本.MMDD 口径一致。
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
 
-def run(cmd, env):
-    """跑一条命令，返回退出码，输出直接给到终端。"""
-    print("> " + " ".join(cmd), flush=True)
-    return subprocess.run(cmd, cwd=ROOT, env=env).returncode
-
-
-def capture(cmd, env):
-    """跑一条命令并拿到输出。"""
-    return subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
+STEP_TOTAL = 6
 
 
-def kill_running():
-    """结束正在运行的本程序：exe 被占用时复制或构建会失败。"""
-    result = subprocess.run(
-        ["taskkill", "/F", "/IM", EXE_NAME],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+def info(message=""):
+    print(message)
+
+
+def step(number, title):
+    info(f"[{number}/{STEP_TOTAL}] {title}")
+
+
+def fail(message):
+    print(f"构建失败：{message}", file=sys.stderr)
+    pause_before_exit()
+    sys.exit(1)
+
+
+def pause_before_exit():
+    """仅交互式终端等待回车；重定向输入或 CI 环境直接返回。"""
+    print()
+    try:
+        if sys.stdin.isatty():
+            input("按回车键退出...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+
+def base_env():
+    """统一构建环境：启用 mygo 构建标签，清掉外部 GOOS/GOARCH/CGO_ENABLED。"""
+    env = os.environ.copy()
+    env["GOFLAGS"] = f"-tags={BUILD_TAG}"
+    for key in ("GOOS", "GOARCH", "CGO_ENABLED"):
+        env.pop(key, None)
+    return env
+
+
+def run(argv, env=None, capture=False):
+    """执行命令：默认实时打印输出；capture=True 时返回 CompletedProcess 供解析。"""
+    resolved = [str(argv[0])]
+    found = shutil.which(resolved[0])
+    if found:
+        resolved[0] = found
+    resolved += [str(a) for a in argv[1:]]
+    if capture:
+        return subprocess.run(resolved, cwd=str(ROOT), env=env, capture_output=True, text=True)
+    return subprocess.run(resolved, cwd=str(ROOT), env=env)
+
+
+def tool_version(command, args, strip_prefix=""):
+    result = run([command, *args], capture=True)
+    text = (result.stdout or result.stderr or "").strip().splitlines()
+    version = text[0].strip() if text else "未知"
+    if strip_prefix and version.startswith(strip_prefix):
+        return version[len(strip_prefix):]
+    return version
+
+
+def parse_args(argv):
+    """解析命令行：位置参数是版本号，其余是开关。"""
+    version = os.environ.get("WINSETTING_VERSION", CONFIG["version"])
+    options = {"fix": False, "skip_tests": False, "skip_check": False, "check": False}
+    for arg in argv:
+        if arg == "--fix":
+            options["fix"] = True
+        elif arg == "--skip-tests":
+            options["skip_tests"] = True
+        elif arg == "--skip-check":
+            options["skip_check"] = True
+        elif arg == "--check":
+            options["check"] = True
+        elif arg in ("-h", "--help"):
+            info(__doc__)
+            sys.exit(0)
+        elif arg.startswith("-"):
+            fail(f"未知参数 {arg}（可用 --fix / --skip-tests / --skip-check / --check）")
+        else:
+            version = arg
+    if not VERSION_RE.match(version):
+        fail(f"版本号 {version!r} 不合法，应为 主.次.修订，例如 0.1.1225")
+    return version, options
+
+
+def go_sources():
+    """全部 Go 源文件（含测试）：根目录、assets/、internal/ 与 tests/。"""
+    ignored = {".git", "dist", "vendor"}
+    files = []
+    for path in ROOT.rglob("*.go"):
+        rel = path.relative_to(ROOT)
+        if any(part in ignored or part.startswith(".") for part in rel.parts):
+            continue
+        files.append(path)
+    return sorted(files)
+
+
+def find_rsrc(go, env):
+    """定位 rsrc.exe：优先 PATH，其次 GOPATH/bin 与 ~/go/bin。"""
+    found = shutil.which("rsrc")
+    if found:
+        return found
+    candidates = []
+    result = run([go, "env", "GOPATH"], env=env, capture=True)
     if result.returncode == 0:
-        print(f"已结束正在运行的 {EXE_NAME}")
+        for entry in (result.stdout or "").strip().splitlines():
+            if entry.strip():
+                candidates.append(Path(entry.strip()) / "bin")
+    candidates.append(Path.home() / "go" / "bin")
+    name = "rsrc.exe" if os.name == "nt" else "rsrc"
+    for folder in candidates:
+        candidate = folder / name
+        if candidate.exists():
+            return str(candidate)
+    fail("找不到 rsrc，先跑 go install github.com/akavel/rsrc@latest 安装")
 
 
-def check(env):
-    """提交前的质量门禁：gofmt、go vet、go test。"""
-    formatted = capture(["gofmt", "-l", "."], env)
-    if formatted.stdout.strip():
-        sys.exit("gofmt 需要处理这些文件：\n" + formatted.stdout)
-    for cmd in (["go", "vet", "./..."], ["go", "test", "./..."]):
-        if run(cmd, env) != 0:
-            sys.exit(f"检查未通过：{' '.join(cmd)}")
+def detect_environment(env):
+    step(1, "环境检查")
+    go = shutil.which("go")
+    if not go:
+        for candidate in (Path("C:/Program Files/Go/bin/go.exe"), Path("C:/Go/bin/go.exe")):
+            if candidate.exists():
+                go = str(candidate)
+                break
+    if not go:
+        fail("未检测到 go，请安装 Go 并加入 PATH")
+
+    info(f"  Go      : {tool_version(go, ['version'], 'go version ')}")
+    info("  目标    : windows/amd64")
+    info(f"  项目    : {ROOT}")
+
+    sources = go_sources()
+    if not sources:
+        fail("未找到 Go 源文件，确认在项目根目录运行")
+    info(f"  源文件  : {len(sources)} 个")
+
+    if not ICON_PNG.exists():
+        fail(f"缺少图标文件：{ICON_PNG}")
+    if not MANIFEST.exists():
+        fail(f"缺少清单文件：{MANIFEST}")
+    rsrc = find_rsrc(go, env)
+    info(f"  rsrc    : {rsrc}")
+
+    release_binary(OUTPUT)
+    info()
+    return go, sources, rsrc
+
+
+def ensure_dependencies(go, env):
+    step(2, "依赖完整性")
+    if not (ROOT / "go.sum").exists():
+        fail("go.sum 缺失，无法保证可复现构建")
+    info("  go mod download ...")
+    if run([go, "mod", "download"], env=env).returncode != 0:
+        fail("go mod download 失败，检查 GOPROXY 或网络")
+    if run([go, "mod", "verify"], env=env).returncode != 0:
+        fail("go mod verify 未通过，依赖可能被篡改或缓存损坏")
+    info("  依赖已就绪")
+    info()
+
+
+def check_format(sources, fix, env, skip):
+    step(3, "代码格式")
+    if skip:
+        info("  已按 --skip-check 跳过")
+        info()
+        return
+    if fix:
+        info("  gofmt -w ...")
+        if run(["gofmt", "-w", *sources], env=env).returncode != 0:
+            fail("gofmt 改写失败")
+        goimports = shutil.which("goimports")
+        if goimports:
+            info("  goimports -w ...")
+            if run([goimports, "-w", *sources], env=env).returncode != 0:
+                fail("goimports 整理 import 失败")
+        else:
+            info("  未装 goimports，跳过 import 分组整理")
+    result = run(["gofmt", "-l", *sources], env=env, capture=True)
+    if result.returncode != 0:
+        fail("gofmt 检查失败")
+    unformatted = [line for line in (result.stdout or "").splitlines() if line.strip()]
+    if unformatted:
+        info("  以下文件未格式化：")
+        for line in unformatted:
+            info(f"    {line}")
+        fail("代码未格式化，运行 python build.py --fix 自动修正")
+    info("  格式检查通过")
+    info()
+
+
+def static_checks(go, env, skip):
+    step(4, "静态检查")
+    if skip:
+        info("  已按 --skip-check 跳过")
+        info()
+        return
+    info("  go vet ./...")
+    if run([go, "vet", "./..."], env=env).returncode != 0:
+        fail("go vet 未通过")
+    staticcheck = shutil.which("staticcheck")
+    if staticcheck:
+        info("  staticcheck ./...")
+        if run([staticcheck, "./..."], env=env).returncode != 0:
+            fail("staticcheck 未通过")
+    else:
+        info("  未安装 staticcheck，跳过（go install honnef.co/go/tools/cmd/staticcheck@latest）")
+    info()
+
+
+def run_tests(go, env, skip):
+    step(5, "单元测试")
+    if skip:
+        info("  已按 --skip-tests 跳过")
+        info()
+        return
+    info("  go test ./...")
+    if run([go, "test", "./..."], env=env).returncode != 0:
+        fail("单元测试未通过，先修复再构建")
+    info()
+
+
+def running_pids(name):
+    """返回正在运行的同名进程号。"""
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True,
+        )
+    except OSError:
+        return []
+    pids = []
+    for line in (result.stdout or "").splitlines():
+        cells = [c.strip('" ') for c in line.split('","')]
+        if len(cells) >= 2 and cells[0].lower() == name.lower() and cells[1].isdigit():
+            pids.append(cells[1])
+    return pids
+
+
+def close_running_app(name):
+    """强制结束正在运行的旧程序：进程不退，编译出的 exe 写不进目标目录。"""
+    pids = running_pids(name)
+    if not pids:
+        return
+    info(f"  检测到 {name} 正在运行（进程 {', '.join(pids)}），先结束它")
+    for pid in pids:
+        try:
+            subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True, text=True)
+        except OSError as exc:
+            info(f"    结束进程 {pid} 失败：{exc}")
+    for _ in range(50):  # 等进程真正退出，最多 5 秒
+        if not running_pids(name):
+            return
+        time.sleep(0.1)
+    fail(f"无法结束 {name}（进程 {', '.join(pids)}），请手动关闭后重试")
+
+
+def release_binary(path):
+    """构建开始前就把占用问题解决掉：结束旧程序，并确认产物可写。"""
+    close_running_app(path.name)
+    if not path.exists():
+        return
+    try:
+        with open(path, "r+b"):
+            return
+    except PermissionError:
+        fail(f"{path.name} 仍被占用或不可写，请关闭占用它的程序后重试")
+    except OSError as exc:
+        fail(f"无法访问 {path.name}：{exc}")
 
 
 def png_chunk(kind, data):
@@ -174,7 +432,7 @@ def png_to_ico(data):
 def set_group_icon_id(syso_path):
     """把 COFF 资源里的 RT_GROUP_ICON ID 改为 1，供 MyGo 的 LoadIconW(hInst, 1) 加载标题栏图标。
 
-    rsrc 同时嵌入 manifest 与图标时会把 ID 1 分给 manifest、ID 2 分给图标组，
+    rsrc 同时嵌入 manifest 与图标时会把 ID 1 分给 manifest、ID 2 给图标组，
     导致窗口类图标加载失败；manifest 在 RT_MANIFEST 类型下仍保持 ID 1。
     """
     data = bytearray(syso_path.read_bytes())
@@ -205,71 +463,103 @@ def set_group_icon_id(syso_path):
     sys.exit("rsrc 生成的资源文件缺少 RT_GROUP_ICON")
 
 
-def build(env, ico_path):
-    """用 rsrc 生成图标与 manifest 资源，再用 go build 链接并注入 mygo 版本变量。"""
-    rsrc = Path(os.path.expanduser("~/go/bin/rsrc.exe"))
-    if not rsrc.exists():
-        sys.exit("找不到 rsrc.exe，先跑 go install github.com/akavel/rsrc@latest")
-    # .syso 必须放在 main 包目录里，go build 才会自动链接到 exe。
-    resources = [
-        str(rsrc),
-        f"-manifest={MANIFEST}",
-        f"-ico={ico_path}",
-        "-arch=amd64",
-        f"-o={SYSO}",
-    ]
-    if run(resources, env) != 0:
-        sys.exit("rsrc 生成资源失败")
-    set_group_icon_id(SYSO)
+def build(go, rsrc, version, env):
+    step(6, "构建与校验")
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
 
-    ldflags = " ".join([
-        "-s -w -H=windowsgui",
-        f"-X github.com/egoist/mygo.packageName={APP_NAME}",
-        f"-X github.com/egoist/mygo.packageVersion={CONFIG['version']}",
-        f"-X github.com/egoist/mygo.packageIdentifier={CONFIG['identifier']}",
-        "-X github.com/egoist/mygo.production=1",
-    ])
-    cmd = [
-        "go", "build",
-        "-tags=" + BUILD_TAG,
-        "-trimpath",
-        "-ldflags", ldflags,
-        "-o", str(OUTPUT),
-        ".",
-    ]
-    if run(cmd, env) != 0:
-        sys.exit("go build 失败；没装好工具链时先跑 go mod tidy")
+    # 生成图标资源并链接进 exe：.syso 必须放在 main 包目录里，go build 才会自动链接。
+    with tempfile.TemporaryDirectory() as tmp:
+        ico = Path(tmp) / "icon.ico"
+        ico.write_bytes(png_to_ico(ICON_PNG.read_bytes()))
+        resources = [
+            rsrc,
+            f"-manifest={MANIFEST}",
+            f"-ico={ico}",
+            "-arch=amd64",
+            f"-o={SYSO}",
+        ]
+        try:
+            if run(resources, env=env).returncode != 0:
+                fail("rsrc 生成资源失败")
+            set_group_icon_id(SYSO)
+
+            ldflags = " ".join([
+                "-s -w -H=windowsgui",
+                f"-X github.com/egoist/mygo.packageName={APP_NAME}",
+                f"-X github.com/egoist/mygo.packageVersion={version}",
+                f"-X github.com/egoist/mygo.packageIdentifier={CONFIG['identifier']}",
+                "-X github.com/egoist/mygo.production=1",
+            ])
+            cmd = [
+                go,
+                "build",
+                "-tags=" + BUILD_TAG,
+                "-trimpath",
+                "-ldflags", ldflags,
+                "-o", str(OUTPUT),
+                ".",
+            ]
+            info(f"  go build -trimpath -ldflags=\"{ldflags}\" -o {OUTPUT}")
+            if run(cmd, env=env).returncode != 0:
+                fail("编译失败")
+        finally:
+            SYSO.unlink(missing_ok=True)
+
+    if not OUTPUT.exists():
+        fail("编译报告成功但未找到产物")
+
+    # 自动更新 SHA256 校验文件，与发行版附件一一对应。
+    digest = hashlib.sha256(OUTPUT.read_bytes()).hexdigest()
+    checksum = OUTPUT.with_name(OUTPUT.name + ".sha256")
+    checksum.write_bytes(f"{digest}  {OUTPUT.name}\n".encode("utf-8"))
+
+    size_mb = OUTPUT.stat().st_size / 1024 / 1024
+    info()
+    info("  构建成功")
+    info(f"    程序    : {OUTPUT}")
+    info(f"    校验    : {checksum}")
+    info(f"    版本    : {version}（mygo.json / -X 注入）")
+    info(f"    体积    : {size_mb:.2f} MB")
+    info(f"    SHA256  : {digest}")
+    info()
 
 
 def main():
     # 把工作目录钉在项目根，避免任何子进程按调用者的 cwd 生成相对产物。
     os.chdir(ROOT)
-    if not ICON_PNG.exists():
-        sys.exit(f"缺少图标文件：{ICON_PNG}")
-    if not MANIFEST.exists():
-        sys.exit(f"缺少清单文件：{MANIFEST}")
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, OSError):
+        pass
 
-    env = os.environ.copy()
-    env["GOFLAGS"] = f"-tags={BUILD_TAG}"
+    version, options = parse_args(sys.argv[1:])
+    info("=" * 56)
+    info("WinSetting · 构建")
+    info(f"模块 {GO_MODULE}   版本 {version}")
+    info("=" * 56)
+    info()
 
-    kill_running()
-    if "--skip-check" not in sys.argv[1:]:
-        check(env)
+    env = base_env()
+    go, sources, rsrc = detect_environment(env)
+    ensure_dependencies(go, env)
+    check_format(sources, options["fix"], env, options["skip_check"])
+    static_checks(go, env, options["skip_check"])
+    run_tests(go, env, options["skip_tests"] or options["skip_check"])
+    if options["check"]:
+        info("--check 模式：检查与测试已通过，跳过编译。")
+        pause_before_exit()
+        return
+    build(go, rsrc, version, env)
 
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        ico = Path(tmp) / "icon.ico"
-        ico.write_bytes(png_to_ico(ICON_PNG.read_bytes()))
-        try:
-            build(env, ico)
-        finally:
-            SYSO.unlink(missing_ok=True)
-
-    if not OUTPUT.exists():
-        sys.exit(f"没看到产物：{OUTPUT}")
-    size = OUTPUT.stat().st_size / 1024 / 1024
-    print(f"\n完成：{OUTPUT}（{size:.1f} MB，已注入多尺寸图标、运行时版本与 requireAdministrator manifest）")
+    info("全部步骤完成。")
+    pause_before_exit()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        info()
+        info("已取消构建。")
+        sys.exit(1)
