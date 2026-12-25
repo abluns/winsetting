@@ -13,7 +13,7 @@
 | 系统清理 | 自定义清理，按子项勾选（系统 / 高级 / 下载文件），已有清理项的规则与 CCleaner 6.27 对齐；默认只勾选回收站、临时文件、剪贴板、内存转储、CHKDSK 碎片、Windows 日志文件与 Windows 网络缓存；勾选后先「扫描」预计可清理的项目数与大小，确认后再「开始清理」，扫描与清理共用同一套规则，结果均以表格展示，勾选变化会自动作废旧结果；不再包含软件清理项 |
 | 卸载程序 | 读取 HKCU / HKLM 64 位与 32 位卸载登记，显示名称、发行商、安装日期、大小、版本；支持搜索、排序、卸载、修复、重命名、删除登记；卸载等待程序自带的卸载流程结束后自动刷新列表（引导型卸载器立即返回时可用「刷新」按钮手动更新） |
 | 注册表清理 | 12 个类别默认全部勾选；扫描后结果表格支持全选复选框与修复所选；只处理可明确判定为无效的引用 |
-| 启动项 | Windows（Run）、计划任务、右键菜单、Windows 服务四个页签。右键菜单按 CCleaner 口径只扫 File(`*`)、Directory、Drive、Folder 四类对象，COM 处理器（`shellex\ContextMenuHandlers`）与第三方静态动词（`shell\<verb>\command`、含级联子菜单）逐条列出、排除 Windows 系统内置项；支持搜索、排序、启用、禁用、删除，禁用 COM 项走系统 `Shell Extensions\Blocked` 列表，禁用静态动词写 `ProgrammaticAccessOnly` 属性，均为可逆的官方机制。计划任务默认隐藏 Windows 自带的 Microsoft 任务和以 SYSTEM 等系统账户运行的任务，只显示与当前用户相关的任务，可用「隐藏系统自带任务」开关切换显示全部（高级模式）；Windows 服务默认隐藏 svchost 宿主服务和 Windows 目录下以系统账户运行的系统服务，可用「隐藏系统自带服务」开关切换显示全部（高级模式） |
+| 启动项 | Windows（Run）、计划任务、右键菜单、Windows 服务四个页签。右键菜单按 CCleaner 口径只扫 File(`*`)、Directory、Drive、Folder 四类对象，COM 处理器（`shellex\ContextMenuHandlers`）与第三方静态动词（`shell\<verb>\command`、含级联子菜单）逐条列出、排除 Windows 系统内置项；支持搜索、排序、启用、禁用、删除，禁用 COM 项走系统 `Shell Extensions\Blocked` 列表，禁用静态动词写 `ProgrammaticAccessOnly` 属性，均为可逆的官方机制。计划任务默认隐藏 Windows 自带的 Microsoft 任务和以 SYSTEM 等系统账户运行的任务，只显示与当前用户相关的任务，可用「隐藏系统自带任务」开关切换显示全部（高级模式）；Windows 服务默认隐藏 svchost 宿主服务、Windows 目录下的系统服务与微软发行商的组件服务（如 Office Source Engine、Windows Media Player 网络共享），只显示用户自主安装的第三方服务，可用「隐藏系统自带服务」开关切换显示全部（高级模式） |
 | 浏览器插件 | 按本机 exe 与用户数据目录**动态探测**已安装浏览器并生成页签，不写死浏览器列表；支持搜索、排序、启用、禁用、删除。Chrome / Edge / Brave / Vivaldi / Opera 与 IE 加载项支持在此启用/禁用（Chromium 系走官方 Blocklist 策略）；QQ / 搜狗 / 傲游 / 360 系分支浏览器的策略键不公开，Firefox 扩展由浏览器自身管理，这两类支持枚举与删除，启用/禁用请到浏览器扩展页操作 |
 
 所有“全选”均为 MyGo 原生复选框：勾选即全选，再次点击即全不选；子项变化时自动同步勾选状态。

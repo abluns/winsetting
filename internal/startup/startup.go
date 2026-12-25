@@ -698,9 +698,13 @@ func ListServices() []Item {
 }
 
 // isBuiltinService 报告服务是否为 Windows 自带服务：
-// 可执行文件位于 Windows 目录，且以 LocalSystem、NetworkService 等
-// 系统账户运行。第三方服务即使以系统账户运行也不算自带项。
-// svchost.exe 是 Windows 服务通用宿主，登记在它下面的服务一律视为自带。
+// svchost.exe 是 Windows 服务通用宿主，登记在它下面的服务一律视为自带；
+// 其余服务只要可执行文件位于 Windows 目录（含 Microsoft.NET、WinSxS 等子目录）
+// 即算自带——Windows 组件不都跑系统账户（如 NetworkService 下的 aspnet_state、
+// MSDTC、sppsvc），账户判断兜不住，路径才是主条件。
+// 登记在 Program Files 的微软组件（Office Source Engine、Windows Media Player
+// 网络共享、Visual Studio Installer Elevation Service 等）以文件版本信息的
+// 微软发行商兜底识别；文件无版本信息时按非内置处理，避免误杀第三方服务。
 func isBuiltinService(exe, logOnAs string) bool {
 	exePath := strings.ToLower(strings.TrimSpace(exe))
 	if exePath == "" {
@@ -709,19 +713,10 @@ func isBuiltinService(exe, logOnAs string) bool {
 	if base := strings.ToLower(filepath.Base(exePath)); base == "svchost.exe" {
 		return true
 	}
-	if !isUnderWindowsDir(exePath) {
-		return false
-	}
-	account := strings.ToLower(strings.TrimSpace(logOnAs))
-	if idx := strings.LastIndex(account, `\`); idx >= 0 {
-		account = account[idx+1:]
-	}
-	switch account {
-	case "localsystem", "system", "network service", "local service", "localservicenetworkrestricted",
-		"localservice", "s-1-5-18", "s-1-5-19", "s-1-5-20":
+	if isUnderWindowsDir(exePath) {
 		return true
 	}
-	return false
+	return winapi.IsMicrosoftFile(exe)
 }
 
 var errNeedAdmin = tweaks.ErrNeedAdmin

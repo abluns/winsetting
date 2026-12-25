@@ -23,106 +23,11 @@ type cleanOutcome struct {
 }
 
 func runCleanOption(id string) cleanOutcome {
-	switch id {
-	case "system.recycle_bin":
-		count, size, err := winapi.RecycleBinSize()
-		if err == nil && count <= 0 {
-			return cleanOutcome{note: "回收站为空"}
-		}
-		if emptyErr := winapi.EmptyRecycleBin(); emptyErr != nil {
-			if err == nil {
-				return cleanOutcome{failed: int(count), note: emptyErr.Error()}
-			}
-			return cleanOutcome{failed: 1, note: emptyErr.Error()}
-		}
-		if err == nil {
-			return cleanOutcome{removed: int(count), freed: size, note: "已清空"}
-		}
-		return cleanOutcome{note: "已清空"}
-	case "system.temp_files":
-		return cleanTempFiles()
-	case "system.update_cache":
-		return dirOutcome(filepath.Join(os.Getenv("SystemRoot"), "SoftwareDistribution", "Download"))
-	case "system.clipboard":
-		if err := winapi.EmptyClipboard(); err != nil {
-			return cleanOutcome{failed: 1, note: err.Error()}
-		}
-		return cleanOutcome{note: "已清空剪贴板"}
-	case "system.memory_dumps":
-		return cleanRules(memoryDumpRules())
-	case "system.chkdsk":
-		return cleanRules(chkdskRules())
-	case "system.logs":
-		return cleanRules(systemLogRules())
-	case "system.etl":
-		return cleanRules(etlRules())
-	case "system.wer":
-		var out cleanOutcome
-		mergeOutcome(&out, cleanRules(werFileRules()))
-		mergeOutcome(&out, cleanRegValueRules(werRegValueRules()))
-		return out
-	case "system.dns":
-		if err := winapi.FlushDNS(); err != nil {
-			return cleanOutcome{failed: 1, note: err.Error()}
-		}
-		return cleanOutcome{note: "已刷新 DNS 缓存"}
-	case "system.start_menu_shortcuts":
-		return cleanBrokenShortcuts([]string{
-			filepath.Join(os.Getenv("ProgramData"), "Microsoft", "Windows", "Start Menu", "Programs"),
-			filepath.Join(os.Getenv("APPDATA"), "Microsoft", "Windows", "Start Menu", "Programs"),
-		})
-	case "system.desktop_shortcuts":
-		return cleanBrokenShortcuts([]string{
-			filepath.Join(os.Getenv("USERPROFILE"), "Desktop"),
-			filepath.Join(os.Getenv("PUBLIC"), "Desktop"),
-		})
-	case "system.driver_logs":
-		return cleanRules(driverLogRules())
-	case "system.delivery_optimization":
-		return cleanRules(deliveryOptimizationRules())
-	case "system.notifications":
-		return cleanRules(notificationRules())
-	case "system.network_usage":
-		return cleanRules(networkUsageRules())
-	case "system.network_cache":
-		return cleanRules(webCacheRules())
-	case "adv.event_logs":
-		return cleanEventLogs()
-	case "adv.prefetch":
-		return cleanOldFiles(prefetchOldRule())
-	case "adv.menu_order":
-		n, f := deleteTreeCount(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Explorer\MenuOrder`)
-		return cleanOutcome{removed: n, failed: f}
-	case "adv.tray_notify":
-		return cleanOutcome{removed: clearTrayNotify()}
-	case "adv.window_pos":
-		return cleanWindowPositionCache()
-	case "adv.env_path":
-		return cleanEnvironmentPaths()
-	case "adv.user_assist":
-		var out cleanOutcome
-		for _, path := range userAssistCountKeys {
-			n, f := deleteTreeCount(registry.CURRENT_USER, path)
-			out.removed += n
-			out.failed += f
-		}
-		return out
-	case "adv.iis_logs":
-		return cleanRules(iisLogRules())
-	case "downloads.apps":
-		return cleanDownloads("apps")
-	case "downloads.archives":
-		return cleanDownloads("archives")
-	case "downloads.images":
-		return cleanDownloads("images")
-	case "downloads.media":
-		return cleanDownloads("media")
-	case "downloads.documents":
-		return cleanDownloads("documents")
-	case "downloads.other":
-		return cleanDownloads("other")
+	h, ok := cleanHandlers[id]
+	if !ok || h.run == nil {
+		return cleanOutcome{note: "未识别的清理项"}
 	}
-	return cleanOutcome{note: "未识别的清理项"}
+	return h.run()
 }
 
 // dirOutcome 删除目录下全部内容并汇总为清理结果。

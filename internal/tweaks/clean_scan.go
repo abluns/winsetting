@@ -9,7 +9,6 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"com.aimole/winsetting/internal/winapi"
 	"com.aimole/winsetting/internal/winreg"
 )
 
@@ -51,102 +50,6 @@ type scanStat struct {
 func (s *scanStat) add(other scanStat) {
 	s.count += other.count
 	s.bytes += other.bytes
-}
-
-func scanCleanOption(id string) (int, int64, string) {
-	var st scanStat
-	switch id {
-	case "system.recycle_bin":
-		count, size, err := winapi.RecycleBinSize()
-		if err != nil {
-			return 0, 0, err.Error()
-		}
-		if count <= 0 {
-			return 0, 0, "回收站为空"
-		}
-		return int(count), size, ""
-	case "system.temp_files":
-		for _, dir := range tempCleanDirs() {
-			st.add(scanDirContents(dir))
-		}
-	case "system.update_cache":
-		st.add(scanDirContents(filepath.Join(os.Getenv("SystemRoot"), "SoftwareDistribution", "Download")))
-	case "system.clipboard":
-		return 0, 0, "将清空剪贴板内容"
-	case "system.memory_dumps":
-		st.add(scanRules(memoryDumpRules()))
-	case "system.chkdsk":
-		st.add(scanRules(chkdskRules()))
-	case "system.logs":
-		st.add(scanRules(systemLogRules()))
-	case "system.etl":
-		st.add(scanRules(etlRules()))
-	case "system.wer":
-		st.add(scanRules(werFileRules()))
-		st.count += scanRegValueRules(werRegValueRules())
-	case "system.dns":
-		return 0, 0, "将刷新系统 DNS 解析缓存"
-	case "system.start_menu_shortcuts":
-		st.add(scanBrokenShortcuts([]string{
-			filepath.Join(os.Getenv("ProgramData"), "Microsoft", "Windows", "Start Menu", "Programs"),
-			filepath.Join(os.Getenv("APPDATA"), "Microsoft", "Windows", "Start Menu", "Programs"),
-		}))
-	case "system.desktop_shortcuts":
-		st.add(scanBrokenShortcuts([]string{
-			filepath.Join(os.Getenv("USERPROFILE"), "Desktop"),
-			filepath.Join(os.Getenv("PUBLIC"), "Desktop"),
-		}))
-	case "system.driver_logs":
-		st.add(scanRules(driverLogRules()))
-	case "system.delivery_optimization":
-		st.add(scanRules(deliveryOptimizationRules()))
-	case "system.notifications":
-		st.add(scanRules(notificationRules()))
-	case "system.network_usage":
-		st.add(scanRules(networkUsageRules()))
-	case "system.network_cache":
-		st.add(scanRules(webCacheRules()))
-	case "adv.event_logs":
-		return 0, 0, "将清空 Application、System、Security 事件日志"
-	case "adv.prefetch":
-		rule := prefetchOldRule()
-		st.add(scanOldFiles(rule.Dir, rule.Ext, rule.Age))
-	case "adv.menu_order":
-		st.count = scanRegistryKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Explorer\MenuOrder`)
-	case "adv.tray_notify":
-		for _, path := range []string{
-			`Software\Microsoft\Windows\CurrentVersion\Explorer\TrayNotify`,
-			`Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\TrayNotify`,
-		} {
-			for _, name := range []string{"IconStreams", "PastIconsStream"} {
-				if winreg.ValueExists(registry.CURRENT_USER, path, name) {
-					st.count++
-				}
-			}
-		}
-	case "adv.window_pos":
-		for _, path := range windowCacheKeys {
-			st.count += scanRegistryKey(registry.CURRENT_USER, path)
-		}
-	case "adv.env_path":
-		userPath, _ := winreg.GetString(registry.CURRENT_USER, `Environment`, "Path")
-		_, userRemoved := filterMissingPathEntries(userPath)
-		machinePath, _ := winreg.GetString(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`, "Path")
-		_, machineRemoved := filterMissingPathEntries(machinePath)
-		st.count = userRemoved + machineRemoved
-	case "adv.user_assist":
-		for _, path := range userAssistCountKeys {
-			st.count += scanRegistryKey(registry.CURRENT_USER, path)
-		}
-	case "adv.iis_logs":
-		st.add(scanRules(iisLogRules()))
-	case "downloads.apps", "downloads.archives", "downloads.images", "downloads.media", "downloads.documents", "downloads.other":
-		st = scanDownloads(strings.TrimPrefix(id, "downloads."))
-	}
-	if st.count == 0 {
-		return 0, 0, "未发现待清理内容"
-	}
-	return st.count, st.bytes, ""
 }
 
 func scanRegistryKey(root registry.Key, path string) int {

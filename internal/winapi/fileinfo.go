@@ -47,6 +47,17 @@ func ReadFileVersion(path string) FileVersion {
 	return info
 }
 
+// IsMicrosoftFile 报告文件的版本资源发行商是否为 Microsoft。
+// 无版本资源或无发行商字段的文件返回 false。
+func IsMicrosoftFile(path string) bool {
+	company := ReadFileVersion(path).CompanyName
+	if company == "" {
+		return false
+	}
+	company = strings.ToLower(company)
+	return strings.Contains(company, "microsoft") || strings.Contains(company, "微软")
+}
+
 func versionTranslation(block []byte) (uint32, uint32) {
 	ptr, size, ok := queryVersionValue(block, `\VarFileInfo\Translation`)
 	if !ok || size < 4 || ptr == nil {
