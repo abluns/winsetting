@@ -281,6 +281,11 @@ func ListExtensionsFor(b Browser) []Item {
 				continue
 			}
 			id := entry.Name()
+			// 卸载扩展后浏览器可能残留 Extensions 目录与空壳 {} 登记，
+			// 只列出偏好文件中仍有有效登记的扩展。
+			if !extensionIsInstalled(profile, id) {
+				continue
+			}
 			// 浏览器内置组件（如 Chrome 网上应用店付款系统）不对应用户安装的扩展，
 			// 无有效扩展登记的浏览器不列入插件列表。
 			if extensionIsBuiltin(kind, profile, id) {
@@ -534,6 +539,27 @@ func extensionPrefFiles(profileDir string) []string {
 		)
 	}
 	return files
+}
+
+// extensionIsInstalled 报告扩展是否在偏好文件中有有效登记。浏览器卸载扩展后
+// 可能残留 Extensions 目录与空壳 {} 登记（360 分支常见），这类残留不应展示。
+func extensionIsInstalled(profileDir, id string) bool {
+	for _, file := range extensionPrefFiles(profileDir) {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		var root map[string]any
+		decoder := json.NewDecoder(strings.NewReader(string(data)))
+		decoder.UseNumber()
+		if err := decoder.Decode(&root); err != nil {
+			continue
+		}
+		if entry := extensionPrefEntry(root, id); len(entry) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // isBuiltinExtensionLocation 判断 Chromium 扩展登记位置是否属于内置组件：

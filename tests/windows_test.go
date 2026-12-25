@@ -79,7 +79,7 @@ func TestChromiumListSkipsBuiltinExtensions(t *testing.T) {
 	extRoot := filepath.Join(profile, "Extensions")
 	manifest := `{"manifest_version": 3, "name": "测试扩展", "version": "1.0"}`
 	ids := []string{
-		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // 无登记，按启用
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // 无登记，视为已卸载残留
 		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", // 内置组件
 		"cccccccccccccccccccccccccccccccc", // 禁用原因
 		"dddddddddddddddddddddddddddddddd", // state=1 但有禁用原因
@@ -104,15 +104,15 @@ func TestChromiumListSkipsBuiltinExtensions(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := browsers.ListExtensionsFor(browsers.Browser{Kind: browsers.KindChrome, UserData: filepath.Dir(profile)})
-	if len(items) != 4 {
-		t.Fatalf("扩展列表条数 = %d，期望 4（内置组件不列出，禁用扩展仍列出）：%+v", len(items), items)
+	if len(items) != 3 {
+		t.Fatalf("扩展列表条数 = %d，期望 3（残留与内置组件不列出，禁用扩展仍列出）：%+v", len(items), items)
 	}
 	states := map[string]bool{}
 	for _, item := range items {
 		states[item.ExtensionID] = item.Enabled
 	}
-	if !states["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
-		t.Errorf("用户安装扩展应显示为已启用")
+	if _, ok := states["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]; ok {
+		t.Errorf("偏好文件无有效登记的残留扩展不应出现在扩展列表中")
 	}
 	for _, id := range []string{
 		"cccccccccccccccccccccccccccccccc",
@@ -163,7 +163,11 @@ func TestChromiumReads360V8Preferences(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "Default")
 	extRoot := filepath.Join(profile, "Extensions")
 	manifest := `{"manifest_version": 3, "name": "测试扩展", "version": "1.0"}`
-	for _, id := range []string{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"} {
+	for _, id := range []string{
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"cccccccccccccccccccccccccccccccc",
+	} {
 		dir := filepath.Join(extRoot, id, "1.0_0")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -178,7 +182,8 @@ func TestChromiumReads360V8Preferences(t *testing.T) {
 	}
 	v8Prefs := `{"extensions":{"settings":{
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"state":0,"disable_reasons":1},
-		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":{"state":1}
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":{"state":1},
+		"cccccccccccccccccccccccccccccccc":{}
 	}}}`
 	if err := os.MkdirAll(filepath.Join(profile, "360UID123456_V8"), 0o755); err != nil {
 		t.Fatal(err)
@@ -196,6 +201,9 @@ func TestChromiumReads360V8Preferences(t *testing.T) {
 	}
 	if enabled, ok := states["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]; !ok || !enabled {
 		t.Errorf("V8 目录登记启用的扩展应显示为已启用，states=%v", states)
+	}
+	if _, ok := states["cccccccccccccccccccccccccccccccc"]; ok {
+		t.Errorf("空壳 {} 登记的残留扩展不应出现在扩展列表中")
 	}
 }
 
