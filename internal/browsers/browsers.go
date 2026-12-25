@@ -3,6 +3,7 @@
 package browsers
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -276,6 +277,7 @@ func ListExtensionsFor(b Browser) []Item {
 		if err != nil {
 			continue
 		}
+		prefs := readExtensionPrefs(profile)
 		for _, entry := range entries {
 			if !entry.IsDir() {
 				continue
@@ -283,12 +285,12 @@ func ListExtensionsFor(b Browser) []Item {
 			id := entry.Name()
 			// 卸载扩展后浏览器可能残留 Extensions 目录与空壳 {} 登记，
 			// 只列出偏好文件中仍有有效登记的扩展。
-			if !extensionIsInstalled(profile, id) {
+			if !extensionIsInstalled(prefs, id) {
 				continue
 			}
 			// 浏览器内置组件（如 Chrome 网上应用店付款系统）不对应用户安装的扩展，
 			// 无有效扩展登记的浏览器不列入插件列表。
-			if extensionIsBuiltin(kind, profile, id) {
+			if extensionIsBuiltin(kind, prefs, id) {
 				continue
 			}
 			extDir := latestExtensionDir(filepath.Join(extRoot, id))
@@ -308,7 +310,7 @@ func ListExtensionsFor(b Browser) []Item {
 				publisher = BrowserName(kind) + " 扩展"
 			}
 			policyBlocked := isExtensionBlocked(kind, id)
-			manualDisabled := extensionStateDisabled(profile, id)
+			manualDisabled := extensionStateDisabled(prefs, id)
 			enabled := !policyBlocked && !manualDisabled
 			detailParts := []string{BrowserName(kind) + " 扩展"}
 			if manifest.Version != "" {
@@ -523,43 +525,78 @@ func isExtensionBlocked(kind, id string) bool {
 	return false
 }
 
-// extensionPrefFiles 返回 Chromium 分支可能登记扩展状态的偏好文件。
-// 360 极速浏览器 X 等分支把真实状态写在 profile 下 360UID*_V8 子目录的
-// Preferences 里，外层 Preferences 只留空壳，因此需要一并读取。
-func extensionPrefFiles(profileDir string) []string {
-	files := []string{
-		filepath.Join(profileDir, "Secure Preferences"),
-		filepath.Join(profileDir, "Preferences"),
-	}
+// extensionPrefs 是一个 profile 解析后的 Chromium 偏好数据。360 极速浏览器 X
+// 等分支把真实状态写在 profile 下 360UID*_V8 子目录的 Preferences 里，外层
+// Preferences 只留空壳或旧副本，因此存在 V8 偏好文件时以它为准。
+type extensionPrefs struct {
+	roots []map[string]any
+}
+
+func readExtensionPrefs(profileDir string) extensionPrefs {
 	v8Dirs, _ := filepath.Glob(filepath.Join(profileDir, "360UID*_V8"))
+	v8Files := make([]string, 0, len(v8Dirs)*2)
 	for _, dir := range v8Dirs {
-		files = append(files,
+		v8Files = append(v8Files,
 			filepath.Join(dir, "Secure Preferences"),
 			filepath.Join(dir, "Preferences"),
 		)
 	}
-	return files
+	if roots := readExtensionPrefRoots(v8Files); len(roots) > 0 {
+		return extensionPrefs{roots: roots}
+	}
+	outerFiles := []string{
+		filepath.Join(profileDir, "Secure Preferences"),
+		filepath.Join(profileDir, "Preferences"),
+	}
+	return extensionPrefs{roots: readExtensionPrefRoots(outerFiles)}
 }
 
-// extensionIsInstalled 报告扩展是否在偏好文件中有有效登记。浏览器卸载扩展后
-// 可能残留 Extensions 目录与空壳 {} 登记（360 分支常见），这类残留不应展示。
-func extensionIsInstalled(profileDir, id string) bool {
-	for _, file := range extensionPrefFiles(profileDir) {
+func readExtensionPrefRoots(files []string) []map[string]any {
+	var roots []map[string]any
+	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
 			continue
 		}
 		var root map[string]any
-		decoder := json.NewDecoder(strings.NewReader(string(data)))
+		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.UseNumber()
 		if err := decoder.Decode(&root); err != nil {
 			continue
 		}
+		roots = append(roots, root)
+	}
+	return roots
+}
+
+// entry 返回扩展在偏好数据中的非空登记；多个偏好文件都有登记时取第一份非空项。
+func (p extensionPrefs) entry(id string) map[string]any {
+	for _, root := range p.roots {
 		if entry := extensionPrefEntry(root, id); len(entry) > 0 {
+			return entry
+		}
+	}
+	return nil
+}
+
+// extensionEntryValid 判断登记是否包含真实的安装信息。卸载残留可能只剩计时
+// 字段或空壳 {}，已安装的扩展登记至少包含 location / path / manifest 之一。
+func extensionEntryValid(entry map[string]any) bool {
+	if len(entry) == 0 {
+		return false
+	}
+	for _, key := range []string{"location", "path", "manifest"} {
+		if _, ok := entry[key]; ok {
 			return true
 		}
 	}
 	return false
+}
+
+// extensionIsInstalled 报告扩展是否在偏好文件中有有效登记。浏览器卸载扩展后
+// 可能残留 Extensions 目录与空壳 {} 登记（360 分支常见），这类残留不应展示。
+func extensionIsInstalled(prefs extensionPrefs, id string) bool {
+	return extensionEntryValid(prefs.entry(id))
 }
 
 // isBuiltinExtensionLocation 判断 Chromium 扩展登记位置是否属于内置组件：
@@ -576,20 +613,10 @@ func isBuiltinExtensionLocation(kind string, location int64) bool {
 }
 
 // extensionIsBuiltin 报告扩展是否属于浏览器内置组件，这类扩展不做用户管理。
-func extensionIsBuiltin(kind, profileDir, id string) bool {
-	for _, file := range extensionPrefFiles(profileDir) {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			continue
-		}
-		var root map[string]any
-		decoder := json.NewDecoder(strings.NewReader(string(data)))
-		decoder.UseNumber()
-		if err := decoder.Decode(&root); err != nil {
-			continue
-		}
+func extensionIsBuiltin(kind string, prefs extensionPrefs, id string) bool {
+	for _, root := range prefs.roots {
 		entry := extensionPrefEntry(root, id)
-		if entry == nil {
+		if len(entry) == 0 {
 			continue
 		}
 		raw, ok := entry["location"]
@@ -610,20 +637,10 @@ func extensionIsBuiltin(kind, profileDir, id string) bool {
 	return false
 }
 
-func extensionStateDisabled(profileDir, id string) bool {
-	for _, file := range extensionPrefFiles(profileDir) {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			continue
-		}
-		var root map[string]any
-		decoder := json.NewDecoder(strings.NewReader(string(data)))
-		decoder.UseNumber()
-		if err := decoder.Decode(&root); err != nil {
-			continue
-		}
+func extensionStateDisabled(prefs extensionPrefs, id string) bool {
+	for _, root := range prefs.roots {
 		entry := extensionPrefEntry(root, id)
-		if entry == nil {
+		if len(entry) == 0 {
 			continue
 		}
 		disabled := false
@@ -631,10 +648,11 @@ func extensionStateDisabled(profileDir, id string) bool {
 			value := int64(0)
 			switch number := raw.(type) {
 			case json.Number:
-				value, err = number.Int64()
+				parsed, err := number.Int64()
 				if err != nil {
 					continue
 				}
+				value = parsed
 			case float64:
 				value = int64(number)
 			default:
@@ -801,7 +819,7 @@ func setExtensionEnabled(item Item, enabled bool) error {
 		if err := removeBlocklistID(item.Kind, item.ExtensionID); err != nil {
 			return err
 		}
-		if extensionStateDisabled(item.ProfileDir, item.ExtensionID) {
+		if extensionStateDisabled(readExtensionPrefs(item.ProfileDir), item.ExtensionID) {
 			return errors.New("该扩展已在浏览器扩展页中被手动关闭，请打开浏览器重新启用")
 		}
 		return nil

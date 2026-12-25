@@ -238,7 +238,7 @@ func (a *App) scanClean() {
 	}()
 }
 
-// cleanSelected 执行与扫描结果一致的清理项，并以表格展示实际结果。
+// cleanSelected 按扫描结果执行选中的清理项，并以表格展示实际结果。
 func (a *App) cleanSelected() {
 	if a.busy.Peek() || a.cleanStage.Peek() != "scanned" {
 		return

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,32 +120,101 @@ func TestLatestFromSourceBase(t *testing.T) {
 
 func TestSettingsRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	kv := config.ReadSettings(path)
-	if len(kv) != 0 {
-		t.Fatal("不存在的设置文件应返回空 map")
+	got, err := config.LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings 不存在文件：%v", err)
 	}
-	kv["update_source"] = "gitcode"
-	kv["update_mirrors"] = "https://m1.example.com/,https://m2.example.com/"
-	kv["installed_release"] = "v0.1.1225"
-	if err := config.WriteSettings(path, kv); err != nil {
-		t.Fatalf("WriteSettings: %v", err)
+	if got.UpdateSource != "" || got.UpdateMirrors != "" || got.InstalledRelease != "" || got.InstalledReleaseAt != "" {
+		t.Fatalf("不存在的设置文件应返回零值，得到 %+v", got)
 	}
-	got := config.ReadSettings(path)
-	for _, k := range []string{"update_source", "update_mirrors", "installed_release"} {
-		if got[k] != kv[k] {
-			t.Errorf("settings[%q] = %q，期望 %q", k, got[k], kv[k])
-		}
+	want := config.Settings{
+		UpdateSource:       "gitcode",
+		UpdateMirrors:      "https://m1.example.com/,https://m2.example.com/",
+		InstalledRelease:   "v0.1.1225",
+		InstalledReleaseAt: "2026-12-25T00:00:00Z",
 	}
-	// 覆盖写：删除的键不残留。
-	kv["update_mirrors"] = ""
-	if err := config.WriteSettings(path, kv); err != nil {
-		t.Fatalf("WriteSettings: %v", err)
+	if err := config.SaveSettings(path, want); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
 	}
-	got = config.ReadSettings(path)
-	if got["update_mirrors"] != "" {
-		t.Errorf("覆盖写后 update_mirrors = %q，期望为空", got["update_mirrors"])
+	got, err = config.LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if got.UpdateSource != want.UpdateSource || got.UpdateMirrors != want.UpdateMirrors ||
+		got.InstalledRelease != want.InstalledRelease || got.InstalledReleaseAt != want.InstalledReleaseAt {
+		t.Fatalf("LoadSettings = %+v，期望 %+v", got, want)
+	}
+	// UpdateSettings 只改指定字段，其余字段与未知键保留。
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(raw, []byte("custom_key = \"keep\"\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.UpdateSettings(path, func(settings *config.Settings) {
+		settings.UpdateMirrors = ""
+	}); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+	got, err = config.LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if got.UpdateMirrors != "" || got.UpdateSource != "gitcode" || got.InstalledRelease != want.InstalledRelease {
+		t.Fatalf("UpdateSettings 后 = %+v", got)
+	}
+	raw, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "custom_key") {
+		t.Errorf("未知键应在保存后保留，文件内容：%s", raw)
+	}
+}
+
+func TestSettingsMigratesLegacyIni(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "settings.ini")
+	content := "# 旧版配置\nupdate_source=gitcode\nupdate_mirrors=https://m1.example.com/\ninstalled_release=v0.1.1225\n"
+	if err := os.WriteFile(legacy, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.toml")
+	got, err := config.LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings 迁移：%v", err)
+	}
+	if got.UpdateSource != "gitcode" || got.UpdateMirrors != "https://m1.example.com/" || got.InstalledRelease != "v0.1.1225" {
+		t.Fatalf("迁移结果 = %+v", got)
 	}
 	if _, err := os.Stat(path); err != nil {
-		t.Errorf("设置文件应已落盘：%v", err)
+		t.Errorf("应生成 config.toml：%v", err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Errorf("旧 settings.ini 应在迁移成功后删除，err=%v", err)
+	}
+}
+
+func TestSettingsMalformedKeepsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	bad := "not valid toml = ["
+	if err := os.WriteFile(path, []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.LoadSettings(path); err == nil {
+		t.Fatal("非法 TOML 应返回错误")
+	}
+	if err := config.UpdateSettings(path, func(settings *config.Settings) {
+		settings.UpdateSource = "gitcode"
+	}); err == nil {
+		t.Fatal("非法 TOML 上 UpdateSettings 应返回错误")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != bad {
+		t.Errorf("解析失败时不应覆盖原文件，得到 %q", data)
 	}
 }

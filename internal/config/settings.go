@@ -1,10 +1,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -17,6 +19,25 @@ const (
 	settingWriteBackoff  = 50 * time.Millisecond
 )
 
+// Settings 是 WinSetting 的用户配置。键名只在 config 包内维护，界面与更新
+// 辅助进程都通过 LoadSettings / SaveSettings / UpdateSettings 读写。
+type Settings struct {
+	UpdateSource       string
+	UpdateMirrors      string
+	InstalledRelease   string
+	InstalledReleaseAt string
+	extra              map[string]any // 保留用户手工添加的未知键，避免保存时丢失
+}
+
+var knownSettingKeys = map[string]bool{
+	"update_source":        true,
+	"update_mirrors":       true,
+	"installed_release":    true,
+	"installed_release_at": true,
+}
+
+var settingsMu sync.Mutex
+
 // SettingPath 返回软件配置路径：%AppData%\com.aimole.winsetting\config.toml。
 func SettingPath() (string, error) {
 	dir, err := Dir()
@@ -26,33 +47,119 @@ func SettingPath() (string, error) {
 	return filepath.Join(dir, "config.toml"), nil
 }
 
-// ReadSettings 读取 TOML 配置为字符串键值对。文件不存在或解析失败按缺键处理，
-// 返回空 map 也合法。
-func ReadSettings(path string) map[string]string {
-	kv := map[string]string{}
+// LoadSettings 读取 TOML 配置。文件不存在时尝试迁移同目录旧版 settings.ini；
+// 均不存在返回零值与 nil。文件存在但解析失败返回错误，调用方不应静默用默认值
+// 覆盖用户配置。
+func LoadSettings(path string) (Settings, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if settings, ok := migrateLegacySettings(path); ok {
+				return settings, nil
+			}
+			return Settings{}, nil
+		}
+		return Settings{}, err
+	}
 	var raw map[string]any
-	if _, err := toml.DecodeFile(path, &raw); err != nil {
-		return kv
+	if _, err := toml.Decode(string(data), &raw); err != nil {
+		return Settings{}, fmt.Errorf("解析配置文件失败：%w", err)
 	}
-	for k, v := range raw {
-		kv[k] = tomlText(v)
+	settings := Settings{
+		UpdateSource:       settingString(raw, "update_source"),
+		UpdateMirrors:      settingString(raw, "update_mirrors"),
+		InstalledRelease:   settingString(raw, "installed_release"),
+		InstalledReleaseAt: settingString(raw, "installed_release_at"),
 	}
-	return kv
+	for key, value := range raw {
+		if knownSettingKeys[key] {
+			continue
+		}
+		if settings.extra == nil {
+			settings.extra = make(map[string]any)
+		}
+		settings.extra[key] = value
+	}
+	return settings, nil
 }
 
-// WriteSettings 把配置全量落盘为 TOML；BurntSushi/toml 对 map 按键排序，重复
-// 生成的文件字节稳定。
-func WriteSettings(path string, kv map[string]string) error {
-	doc := make(map[string]any, len(kv))
-	for k, v := range kv {
-		doc[k] = v
+// SaveSettings 把配置全量落盘为 TOML；未知键一并保留，重复生成字节稳定。
+func SaveSettings(path string, settings Settings) error {
+	doc := make(map[string]any, len(settings.extra)+4)
+	for key, value := range settings.extra {
+		doc[key] = value
 	}
+	doc["update_source"] = settings.UpdateSource
+	doc["update_mirrors"] = settings.UpdateMirrors
+	doc["installed_release"] = settings.InstalledRelease
+	doc["installed_release_at"] = settings.InstalledReleaseAt
+
 	var b strings.Builder
 	b.WriteString("# WinSetting 配置文件（TOML，程序自动生成，可手工编辑；缺失或非法的项回退默认值）\n")
 	if err := toml.NewEncoder(&b).Encode(doc); err != nil {
 		return err
 	}
 	return writeSettingFile(path, b.String())
+}
+
+// UpdateSettings 读取最新配置、交给 fn 修改后原子写回；解析失败时直接返回错误，
+// 不覆盖损坏或手工编辑有误的文件。
+func UpdateSettings(path string, fn func(*Settings)) error {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	settings, err := LoadSettings(path)
+	if err != nil {
+		return err
+	}
+	fn(&settings)
+	return SaveSettings(path, settings)
+}
+
+// migrateLegacySettings 把旧版 settings.ini 一次性迁移为 config.toml。
+// 迁移成功后才删除旧文件；写入失败则保留旧文件，下次启动重试。
+func migrateLegacySettings(path string) (Settings, bool) {
+	legacy := filepath.Join(filepath.Dir(path), "settings.ini")
+	data, err := os.ReadFile(legacy)
+	if err != nil {
+		return Settings{}, false
+	}
+	entries := parseLegacySettings(string(data))
+	settings := Settings{
+		UpdateSource:       entries["update_source"],
+		UpdateMirrors:      entries["update_mirrors"],
+		InstalledRelease:   entries["installed_release"],
+		InstalledReleaseAt: entries["installed_release_at"],
+	}
+	if err := SaveSettings(path, settings); err != nil {
+		return Settings{}, false
+	}
+	_ = os.Remove(legacy)
+	return settings, true
+}
+
+// parseLegacySettings 解析旧版 key=value 格式；# 或 ; 开头的行是注释。
+func parseLegacySettings(content string) map[string]string {
+	kv := map[string]string{}
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		kv[strings.TrimSpace(key)] = strings.TrimSpace(value)
+	}
+	return kv
+}
+
+func settingString(raw map[string]any, key string) string {
+	value, ok := raw[key]
+	if !ok {
+		return ""
+	}
+	return tomlText(value)
 }
 
 // tomlText 把 TOML 原生值还原成程序内部使用的文本。

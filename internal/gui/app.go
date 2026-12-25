@@ -94,24 +94,15 @@ type App struct {
 	updates            *update.Client
 	optUpdateSource    *ui.Signal[int]
 	optMirrors         *ui.Signal[string]
-	updateChecking     bool
-	updateDownloading  bool
-	updateChecked      bool
-	updateAvailable    bool
-	updateErr          string
-	latestRelease      *update.Release
-	latestSource       update.Source
+	uState             *ui.Signal[updateState]
 	updateLastCheck    time.Time
 	installedRelease   string // 最近一次成功安装的 tag（config.toml）
 	installedReleaseAt string // 该 tag 的发布时间（RFC3339）
+	updateCheckCancel  context.CancelFunc
+	updateCheckGen     int
 	updateCancel       context.CancelFunc
-	downloadProg       int64
-	downloadTotal      int64
 	updateDlgOpen      *ui.Signal[bool]
 	updateAskOpen      *ui.Signal[bool]
-	updateRev          *ui.Signal[int]
-	updateCancelling   bool
-	updatePhase        string
 
 	confirmOpen    *ui.Signal[bool]
 	confirmTitle   *ui.Signal[string]
@@ -167,9 +158,9 @@ func New(logger *log.Logger, version, osName string) *App {
 		settingsTab:      ui.NewSignal(0),
 		optUpdateSource:  ui.NewSignal(0),
 		optMirrors:       ui.NewSignal(""),
+		uState:           ui.NewSignal(updateState{}),
 		updateDlgOpen:    ui.NewSignal(false),
 		updateAskOpen:    ui.NewSignal(false),
-		updateRev:        ui.NewSignal(0),
 		confirmOpen:      ui.NewSignal(false),
 		confirmTitle:     ui.NewSignal(""),
 		confirmMessage:   ui.NewSignal(""),
@@ -177,10 +168,10 @@ func New(logger *log.Logger, version, osName string) *App {
 		renameName:       ui.NewSignal(""),
 	}
 	a.updateSource = update.NormalizeSource("")
-	a.latestSource = a.updateSource
 	a.updateMirrors = params.DefaultMirrors()
 	a.updates = update.NewClient(a.updateMirrors)
 	a.loadSettings()
+	a.uState.Set(updateState{source: a.updateSource})
 	for _, group := range tweaks.CleanGroups() {
 		for _, opt := range group.Options {
 			a.cleanChecks[opt.ID] = ui.NewSignal(opt.Default)
@@ -480,37 +471,82 @@ func formatBytes(n int64) string {
 	return fmt.Sprintf("%d B", n)
 }
 
+// updatePhase 是更新下载流程的阶段，空值表示当前没有进行中的下载。
+type updatePhase string
+
+const (
+	updatePhaseIdle     updatePhase = ""
+	updatePhaseDownload updatePhase = "download"
+	updatePhaseVerify   updatePhase = "verify"
+	updatePhaseApply    updatePhase = "apply"
+)
+
+// updateState 是一次更新检查/下载的完整状态。所有字段收在同一个可比较值里，
+// 由 uState 信号承载；界面读取信号即可自动刷新。
+type updateState struct {
+	phase      updatePhase
+	checking   bool
+	checked    bool
+	available  bool
+	err        string
+	latest     *update.Release
+	source     update.Source
+	cancelling bool
+	progress   int64
+	total      int64
+}
+
+// editUpdate 在信号当前值上原地修改并写回，写回时触发依赖它的界面刷新。
+func (a *App) editUpdate(fn func(*updateState)) {
+	a.uState.Update(func(state updateState) updateState {
+		fn(&state)
+		return state
+	})
+}
+
 // loadSettings 启动时从 config.toml 回填更新设置：非法值回退默认。
 func (a *App) loadSettings() {
 	path, err := config.SettingPath()
 	if err != nil {
 		return
 	}
-	kv := config.ReadSettings(path)
-	a.updateSource = update.NormalizeSource(kv["update_source"])
-	a.latestSource = a.updateSource
-	a.installedRelease = strings.TrimSpace(kv["installed_release"])
-	a.installedReleaseAt = strings.TrimSpace(kv["installed_release_at"])
-	// 写了这一项就按它解析（无效项被忽略，写空则只直连）；没写才用默认镜像。
-	if v, ok := kv["update_mirrors"]; ok {
-		a.updateMirrors, _ = update.ParseMirrors(v)
+	settings, err := config.LoadSettings(path)
+	if err != nil {
+		a.logf("读取配置失败，使用默认值：%v", err)
+		settings = config.Settings{}
 	}
+	a.updateSource = update.NormalizeSource(settings.UpdateSource)
+	a.installedRelease = strings.TrimSpace(settings.InstalledRelease)
+	a.installedReleaseAt = strings.TrimSpace(settings.InstalledReleaseAt)
+	a.updateMirrors, _ = resolveMirrors(settings.UpdateMirrors)
 	a.updates = update.NewClient(a.updateMirrors)
 	a.optUpdateSource.Set(updateSourceIndex(a.updateSource))
 	a.optMirrors.Set(strings.Join(a.updateMirrors, ","))
 }
 
-// saveSettings 保存软件设置时全量落盘。
+// resolveMirrors 解析界面或配置中的镜像列表：留空或全部无效时回退默认镜像。
+func resolveMirrors(raw string) ([]string, int) {
+	if strings.TrimSpace(raw) == "" {
+		return params.DefaultMirrors(), 0
+	}
+	mirrors, dropped := update.ParseMirrors(raw)
+	if len(mirrors) == 0 {
+		return params.DefaultMirrors(), dropped
+	}
+	return mirrors, dropped
+}
+
+// saveSettings 保存软件设置时保留配置文件里的未知键与其他字段。
 func (a *App) saveSettings() error {
 	path, err := config.SettingPath()
 	if err != nil {
 		return err
 	}
-	return config.WriteSettings(path, map[string]string{
-		"update_source":        string(a.updateSource),
-		"update_mirrors":       strings.Join(a.updateMirrors, ","),
-		"installed_release":    a.installedRelease,
-		"installed_release_at": a.installedReleaseAt,
+	return config.UpdateSettings(path, func(settings *config.Settings) {
+		settings.UpdateSource = string(a.updateSource)
+		settings.UpdateMirrors = strings.Join(a.updateMirrors, ",")
+		settings.InstalledRelease = a.installedRelease
+		settings.InstalledReleaseAt = a.installedReleaseAt
 	})
 }
 
@@ -520,8 +556,8 @@ func (a *App) applySettings() {
 		a.updateSource = src
 		a.resetUpdateCheck()
 	}
-	// 更新镜像：无效项（非 HTTPS）被忽略并提示；列表变了就重建更新客户端。
-	mirrors, dropped := update.ParseMirrors(a.optMirrors.Get())
+	// 更新镜像：无效项（非 HTTPS）被忽略并提示；全部无效或留空回退默认镜像。
+	mirrors, dropped := resolveMirrors(a.optMirrors.Get())
 	if !slices.Equal(mirrors, a.updateMirrors) {
 		a.updateMirrors = mirrors
 		a.updates = update.NewClient(mirrors)
@@ -531,7 +567,8 @@ func (a *App) applySettings() {
 		return
 	}
 	if dropped > 0 {
-		a.toast("设置已保存", fmt.Sprintf("已忽略 %d 个无效的镜像地址（须为 HTTPS）", dropped), false)
+		a.optMirrors.Set(strings.Join(a.updateMirrors, ","))
+		a.toast("设置已保存", fmt.Sprintf("已忽略 %d 个无效的镜像地址（须为 HTTPS），其余设置已生效", dropped), false)
 		return
 	}
 	a.toast("设置已保存", "更新设置已生效", false)
@@ -556,29 +593,25 @@ func updateSourceAt(i int) update.Source {
 	return sources[i]
 }
 
-// bumpUpdate 通知更新状态文字与进度弹框重新读取普通字段：普通字段不是响应式
-// 信号，绑定它们的文本/进度必须依赖 updateRev 才能在状态变化时刷新。
-func (a *App) bumpUpdate() {
-	if a.updateRev != nil {
-		a.updateRev.Set(a.updateRev.Peek() + 1)
-	}
-}
-
-// resetUpdateCheck 清空上一次的检查结果：来源切换后页脚回到「检查更新」。
+// resetUpdateCheck 取消进行中的检查并清空上一次的检查结果：来源切换后页脚
+// 回到「检查更新」，旧来源晚到的响应按代数丢弃。
 func (a *App) resetUpdateCheck() {
-	a.latestSource = a.updateSource
-	a.updateChecked = false
-	a.updateAvailable = false
-	a.updateErr = ""
-	a.latestRelease = nil
+	a.updateCheckGen++
+	if a.updateCheckCancel != nil {
+		a.updateCheckCancel()
+		a.updateCheckCancel = nil
+	}
 	a.updateLastCheck = time.Time{}
-	a.bumpUpdate()
+	a.editUpdate(func(s *updateState) {
+		*s = updateState{source: a.updateSource}
+	})
 }
 
 // checkUpdate 点页脚「检查更新」时查询最新发行版。冷却期内重复点击不发起请求；
 // 网络请求在后台 goroutine，结果经 update 回主线程。
 func (a *App) checkUpdate() {
-	if a.updateChecking || a.updateDownloading || a.win == nil {
+	state := a.uState.Peek()
+	if state.checking || state.phase != updatePhaseIdle || a.win == nil {
 		return
 	}
 	if remain := params.UpdateCheckCooldown - time.Since(a.updateLastCheck); remain > 0 {
@@ -588,60 +621,71 @@ func (a *App) checkUpdate() {
 	}
 	a.updateLastCheck = time.Now()
 	src := a.updateSource
-	a.updateChecking = true
-	a.updateErr = ""
-	a.bumpUpdate()
-	a.win.Invalidate()
+	a.updateCheckGen++
+	gen := a.updateCheckGen
+	ctx, cancel := context.WithCancel(context.Background())
+	a.updateCheckCancel = cancel
+	a.editUpdate(func(s *updateState) {
+		s.checking = true
+		s.err = ""
+	})
 	win := a.win
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), params.UpdateCheckTimeout)
 		defer cancel()
+		ctx, timeoutCancel := context.WithTimeout(ctx, params.UpdateCheckTimeout)
+		defer timeoutCancel()
 		rel, err := a.updates.LatestFromSource(ctx, src)
 		win.Update(func() {
-			a.updateChecking = false
-			// 检查期间用户切换了更新源，旧来源的结果直接丢弃。
-			if src != a.updateSource {
+			// 检查期间用户切换了更新源或重新发起检查，旧结果直接丢弃。
+			if gen != a.updateCheckGen || src != a.updateSource {
 				return
 			}
-			a.updateChecked = true
-			a.latestRelease = nil
-			a.latestSource = src
-			a.updateAvailable = false
-			switch {
-			case errors.Is(err, update.ErrNoRelease):
-				// 来源暂无发行版时按已是最新处理，不展示仓库状态文案。
-				a.toastID("update-result", "已是最新版本", "当前版本 v"+a.version+" 已是最新", false)
-			case err != nil:
-				a.updateErr = "检查更新失败（" + update.SourceName(src) + "）：" + err.Error()
-				a.logf("检查更新失败：%v", err)
-			default:
-				a.latestRelease = rel
-				installedAt, _ := time.Parse(time.RFC3339, a.installedReleaseAt)
-				a.updateAvailable = update.IsNewer(rel, a.version, a.installedRelease, installedAt)
-				if !a.updateAvailable {
-					a.toastID("update-result", "已是最新版本", "当前版本 v"+a.version+" 已是最新", false)
+			a.updateCheckCancel = nil
+			toastTitle, toastMessage := "", ""
+			a.editUpdate(func(s *updateState) {
+				s.checking = false
+				s.checked = true
+				s.latest = nil
+				s.source = src
+				s.available = false
+				switch {
+				case errors.Is(err, update.ErrNoRelease):
+					// 来源暂无发行版时按已是最新处理，不展示仓库状态文案。
+					toastTitle, toastMessage = "已是最新版本", "当前版本 v"+a.version+" 已是最新"
+				case err != nil:
+					s.err = "检查更新失败（" + update.SourceName(src) + "）：" + err.Error()
+				default:
+					s.latest = rel
+					installedAt, _ := time.Parse(time.RFC3339, a.installedReleaseAt)
+					s.available = update.IsNewer(rel, a.version, a.installedRelease, installedAt)
+					if !s.available {
+						toastTitle, toastMessage = "已是最新版本", "当前版本 v"+a.version+" 已是最新"
+					}
 				}
+			})
+			if err != nil && !errors.Is(err, update.ErrNoRelease) {
+				a.logf("检查更新失败：%v", err)
 			}
-			a.bumpUpdate()
-			a.win.Invalidate()
+			if toastTitle != "" {
+				a.toastID("update-result", toastTitle, toastMessage, false)
+			}
 		})
 	}()
 }
 
-// updateStatusText 页脚更新状态文案：检查中 / 失败 / 无发行版 / 有新版本 / 已是最新。
-func (a *App) updateStatusText() string {
-	_ = a.updateRev.Get()
+// updateStatusText 页脚更新状态文案：检查中 / 下载中 / 失败 / 有新版本 / 已是最新。
+func updateStatusText(s updateState) string {
 	switch {
-	case a.updateChecking:
+	case s.checking:
 		return "正在检查更新…"
-	case a.updateDownloading:
+	case s.phase != updatePhaseIdle:
 		return "正在下载更新…"
-	case a.updateErr != "":
+	case s.err != "":
 		return "检查更新失败"
-	case a.latestRelease != nil && a.updateAvailable:
-		latest, _ := update.ParseVersion(a.latestRelease.TagName)
+	case s.latest != nil && s.available:
+		latest, _ := update.ParseVersion(s.latest.TagName)
 		return fmt.Sprintf("发现新版本 %s，点击下载更新", latest.String())
-	case a.updateChecked:
+	case s.checked:
 		return "已是最新版本"
 	default:
 		return "检查更新"
@@ -650,10 +694,11 @@ func (a *App) updateStatusText() string {
 
 // onUpdateStatus 点击页脚状态文字：有更新则弹确认框，否则重新检查。
 func (a *App) onUpdateStatus() {
-	if a.updateChecking || a.updateDownloading {
+	state := a.uState.Peek()
+	if state.checking || state.phase != updatePhaseIdle {
 		return
 	}
-	if a.updateAvailable {
+	if state.available && state.latest != nil {
 		a.updateAskOpen.Set(true)
 		return
 	}
@@ -674,8 +719,9 @@ func titleOfUpdate(rel *update.Release) string {
 // beginUpdateDownload 下载发行版 exe 到临时目录并校验 SHA256。
 // 校验通过后关闭当前程序，由更新辅助进程覆盖 exe 并重启。
 func (a *App) beginUpdateDownload() {
-	rel := a.latestRelease
-	if rel == nil || !a.updateAvailable || a.win == nil {
+	state := a.uState.Peek()
+	rel := state.latest
+	if rel == nil || !state.available || a.win == nil {
 		return
 	}
 	exeAsset, err := rel.WindowsAsset()
@@ -699,27 +745,36 @@ func (a *App) beginUpdateDownload() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	a.updateCancel = cancel
-	a.updateDownloading = true
-	a.updateCancelling = false
+	a.editUpdate(func(s *updateState) {
+		s.phase = updatePhaseDownload
+		s.cancelling = false
+		s.progress, s.total = 0, 0
+	})
 	a.updateDlgOpen.Set(true)
-	a.updatePhase = "download"
-	a.downloadProg, a.downloadTotal = 0, 0
-	a.bumpUpdate()
 	win := a.win
 	go func() {
 		want, err := a.updates.Checksum(ctx, rel, exeAsset)
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		if err == nil {
 			err = a.updates.Download(ctx, exeAsset.URL, dest, func(done, total int64) {
 				win.Update(func() {
-					a.downloadProg, a.downloadTotal = done, total
-					a.bumpUpdate()
-					a.win.Invalidate()
+					a.editUpdate(func(s *updateState) {
+						s.progress, s.total = done, total
+					})
 				})
 			})
 		}
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		if err == nil {
-			win.Update(func() { a.updatePhase = "verify"; a.bumpUpdate(); a.win.Invalidate() })
+			win.Update(func() { a.editUpdate(func(s *updateState) { s.phase = updatePhaseVerify }) })
 			err = update.VerifySHA256(dest, want)
+		}
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
 		}
 		if err != nil {
 			win.Update(func() {
@@ -730,11 +785,10 @@ func (a *App) beginUpdateDownload() {
 				} else {
 					a.toast("更新失败", err.Error(), true)
 				}
-				a.win.Invalidate()
 			})
 			return
 		}
-		win.Update(func() { a.updatePhase = "apply"; a.bumpUpdate(); a.win.Invalidate() })
+		win.Update(func() { a.editUpdate(func(s *updateState) { s.phase = updatePhaseApply }) })
 		time.Sleep(600 * time.Millisecond) // 让界面显示「校验通过，正在安装」
 		win.Update(func() { a.applyDownloadedUpdate(rel, dest) })
 	}()
@@ -763,46 +817,42 @@ func (a *App) applyDownloadedUpdate(rel *update.Release, newExe string) {
 
 // cancelUpdate 请求取消下载，已下载部分随临时目录删除。
 func (a *App) cancelUpdate() {
-	if a.updateCancel == nil || a.updateCancelling {
+	if a.updateCancel == nil || a.uState.Peek().cancelling {
 		return
 	}
-	a.updateCancelling = true
+	a.editUpdate(func(s *updateState) { s.cancelling = true })
 	a.updateCancel()
-	a.bumpUpdate()
-	if a.win != nil {
-		a.win.Invalidate()
-	}
 }
 
-// resetUpdateState 清理下载态。先清空 updatePhase 再关弹框，避免拒绝关闭的
-// Watch 把正在关闭的进度框重新打开。
+// resetUpdateState 清理下载态。先清空 phase 再关弹框，避免拒绝关闭的 Watch
+// 把正在关闭的进度框重新打开。
 func (a *App) resetUpdateState() {
-	a.updatePhase = ""
-	a.updateDownloading = false
+	a.editUpdate(func(s *updateState) {
+		s.phase = updatePhaseIdle
+		s.cancelling = false
+		s.progress, s.total = 0, 0
+	})
 	if a.updateCancel != nil {
 		a.updateCancel()
 		a.updateCancel = nil
 	}
-	a.updateCancelling = false
 	a.updateDlgOpen.Set(false)
-	a.bumpUpdate()
 }
 
 // updateProgressText 下载进度弹框状态行。
-func (a *App) updateProgressText() string {
-	_ = a.updateRev.Get()
-	if a.updateCancelling {
+func updateProgressText(s updateState) string {
+	if s.cancelling {
 		return "正在取消更新…"
 	}
-	switch a.updatePhase {
-	case "download":
-		if a.downloadTotal > 0 {
-			return fmt.Sprintf("正在下载 %s / %s", formatBytes(a.downloadProg), formatBytes(a.downloadTotal))
+	switch s.phase {
+	case updatePhaseDownload:
+		if s.total > 0 {
+			return fmt.Sprintf("正在下载 %s / %s", formatBytes(s.progress), formatBytes(s.total))
 		}
 		return "正在下载新版安装包…"
-	case "verify":
+	case updatePhaseVerify:
 		return "正在校验 SHA256…"
-	case "apply":
+	case updatePhaseApply:
 		return "校验通过，正在关闭并安装…"
 	default:
 		return "准备更新…"
@@ -810,10 +860,9 @@ func (a *App) updateProgressText() string {
 }
 
 // updateProgressValue 进度条取值 0~1；总量未知时用 0。
-func (a *App) updateProgressValue() float64 {
-	_ = a.updateRev.Get()
-	if a.downloadTotal <= 0 {
+func updateProgressValue(s updateState) float64 {
+	if s.total <= 0 {
 		return 0
 	}
-	return float64(a.downloadProg) / float64(a.downloadTotal)
+	return float64(s.progress) / float64(s.total)
 }

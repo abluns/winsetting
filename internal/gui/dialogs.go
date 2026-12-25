@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"fmt"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -12,6 +14,11 @@ func (a *App) ask(title, message string, action func()) {
 	a.confirmMessage.Set(message)
 	a.confirmAction = action
 	a.confirmOpen.Set(true)
+}
+
+func updateDialogHeader(panel ui.Element, rel *update.Release) {
+	panel.Label(titleOfUpdate(rel)).Style(s.Of(s.Width(380), s.Gap(12)))
+	ui.Text(titleOfUpdate(rel)).Style(s.Of(s.FontSize(14), s.FontWeight(s.Semibold)))
 }
 
 func (a *App) dialogs() {
@@ -42,14 +49,17 @@ func (a *App) dialogs() {
 		})
 	})
 
-	// 更新确认框：按钮文案与 winmtr-go 一致。
+	// 更新确认框：确认后进入下载与校验流程。
 	ui.Dialog(a.updateAskOpen, func(panel ui.Element) {
-		panel.Label(titleOfUpdate(a.latestRelease)).Style(s.Of(s.Width(380), s.Gap(12)))
-		ui.Text(titleOfUpdate(a.latestRelease)).Style(s.Of(s.FontSize(14), s.FontWeight(s.Semibold)))
-		ui.Text("将从 " + update.SourceName(a.latestSource) + " 下载新版，校验 SHA256 通过后关闭并重启软件。\n\n更新前请保存正在编辑的内容。").Style(cardDescStyle)
+		state := a.uState.Get()
+		updateDialogHeader(panel, state.latest)
+		ui.Text(fmt.Sprintf(`将从 %s 下载新版，校验 SHA256 通过后关闭并重启软件。
+
+更新前请保存正在编辑的内容。`, update.SourceName(state.source))).Style(cardDescStyle)
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Justify(s.End), s.Width(s.Fill))).Children(func() {
 			ui.Button("取消").OnClick(func() { a.updateAskOpen.Set(false) })
-			ui.PrimaryButton("下载并安装").OnClick(func() {
+			// 确认更新会重启程序，按钮按 destructive 样式显示。
+			ui.Button("下载并安装").Style(s.Of(s.TextColor(s.Palette.Danger))).OnClick(func() {
 				a.updateAskOpen.Set(false)
 				a.beginUpdateDownload()
 			})
@@ -58,18 +68,14 @@ func (a *App) dialogs() {
 
 	// 下载进度框：被遮罩/Esc 关掉时立刻恢复，进行中只能通过「取消下载」结束。
 	ui.Dialog(a.updateDlgOpen, func(panel ui.Element) {
-		panel.Label(titleOfUpdate(a.latestRelease)).Style(s.Of(s.Width(380), s.Gap(10)))
-		ui.Text(titleOfUpdate(a.latestRelease)).Style(s.Of(s.FontSize(14), s.FontWeight(s.Semibold)))
-		ui.ProgressBar(a.updateProgressValue).Style(s.Of(s.Width(s.Fill)))
-		ui.Text(a.updateProgressText).Style(cardDescStyle)
-		ui.Show(func() bool {
-			_ = a.updateRev.Get()
-			return a.updatePhase == "download"
-		}, func() {
+		state := a.uState.Get()
+		updateDialogHeader(panel, state.latest)
+		ui.ProgressBar(func() float64 { return updateProgressValue(a.uState.Get()) }).Style(s.Of(s.Width(s.Fill)))
+		ui.Text(func() string { return updateProgressText(a.uState.Get()) }).Style(cardDescStyle)
+		ui.Show(func() bool { return a.uState.Get().phase == updatePhaseDownload }, func() {
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Justify(s.End), s.Width(s.Fill))).Children(func() {
 				ui.Button(func() string {
-					_ = a.updateRev.Get()
-					if a.updateCancelling {
+					if a.uState.Get().cancelling {
 						return "正在取消…"
 					}
 					return "取消下载"
@@ -79,7 +85,7 @@ func (a *App) dialogs() {
 	})
 	// 下载进行中拒绝 Esc/点遮罩关闭：信号被写回 false 时立刻恢复为 true。
 	ui.Watch(a.updateDlgOpen.Get, func(on, _ bool) {
-		if !on && a.updatePhase != "" {
+		if !on && a.uState.Peek().phase != updatePhaseIdle {
 			a.updateDlgOpen.Set(true)
 		}
 	})

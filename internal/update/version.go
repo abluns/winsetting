@@ -20,14 +20,14 @@ import (
 var versionPattern = regexp.MustCompile(`\d+(?:\.\d+)*`)
 
 // Version 是从 tag 里提取出的数字版本号，用于比较。
-// WinSetting 的版本号是 大版本.小版本.MMDD（如 0.1.1225），与 winmtr-go 的
-// X.Y.Z 不同：最后一段是月日，直接按数字比较即可——12 月 25 日的 1225
-// 大于 12 月 24 日的 1224，同年内单调递增；跨年靠大版本或小版本区分。
+// WinSetting 的版本号是 大版本.小版本.MMDD（如 0.1.1226），最后一段是月日，
+// 直接按数字比较即可：12 月 25 日的 1225 大于 12 月 24 日的 1224，同年内单调
+// 递增；跨年靠大版本或小版本区分。
 type Version struct {
 	parts []int
 }
 
-// ParseVersion 从 "v0.1.1225"、"0.1.1225-beta" 等字符串里提取数字版本。
+// ParseVersion 从 "v0.1.1226"、"0.1.1226-beta" 等字符串里提取数字版本。
 func ParseVersion(s string) (Version, bool) {
 	m := versionPattern.FindString(s)
 	if m == "" {

@@ -73,8 +73,8 @@ func TestIEListSkipsInvalidBHO(t *testing.T) {
 	}
 }
 
-// TestChromiumListSkipsBuiltinExtensions 校验浏览器内置组件扩展不会出现在扩展列表中。
-func TestChromiumListSkipsBuiltinExtensions(t *testing.T) {
+// TestChromiumListSkipsBuiltinAndResidualExtensions 校验内置组件与卸载残留扩展不会出现在扩展列表中。
+func TestChromiumListSkipsBuiltinAndResidualExtensions(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "Default")
 	extRoot := filepath.Join(profile, "Extensions")
 	manifest := `{"manifest_version": 3, "name": "测试扩展", "version": "1.0"}`
@@ -84,6 +84,7 @@ func TestChromiumListSkipsBuiltinExtensions(t *testing.T) {
 		"cccccccccccccccccccccccccccccccc", // 禁用原因
 		"dddddddddddddddddddddddddddddddd", // state=1 但有禁用原因
 		"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", // state=2，废弃的非启用状态
+		"ffffffffffffffffffffffffffffffff", // 只剩计时字段的残留登记
 	}
 	for _, id := range ids {
 		dir := filepath.Join(extRoot, id, "1.0_0")
@@ -96,9 +97,10 @@ func TestChromiumListSkipsBuiltinExtensions(t *testing.T) {
 	}
 	prefs := `{"extensions":{"settings":{
 		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":{"location":10},
-		"cccccccccccccccccccccccccccccccc":{"disable_reasons":[1]},
-		"dddddddddddddddddddddddddddddddd":{"state":1,"disable_reasons":[1]},
-		"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee":{"state":2}
+		"cccccccccccccccccccccccccccccccc":{"location":4,"disable_reasons":[1]},
+		"dddddddddddddddddddddddddddddddd":{"location":4,"state":1,"disable_reasons":[1]},
+		"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee":{"location":4,"state":2},
+		"ffffffffffffffffffffffffffffffff":{"lastpingday":1700000000}
 	}}}`
 	if err := os.WriteFile(filepath.Join(profile, "Secure Preferences"), []byte(prefs), 0o644); err != nil {
 		t.Fatal(err)
@@ -111,8 +113,13 @@ func TestChromiumListSkipsBuiltinExtensions(t *testing.T) {
 	for _, item := range items {
 		states[item.ExtensionID] = item.Enabled
 	}
-	if _, ok := states["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]; ok {
-		t.Errorf("偏好文件无有效登记的残留扩展不应出现在扩展列表中")
+	for _, id := range []string{
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"ffffffffffffffffffffffffffffffff",
+	} {
+		if _, ok := states[id]; ok {
+			t.Errorf("偏好文件无有效登记的残留扩展 %s 不应出现在扩展列表中", id)
+		}
 	}
 	for _, id := range []string{
 		"cccccccccccccccccccccccccccccccc",
@@ -147,7 +154,7 @@ func TestListTasksMarksBuiltin(t *testing.T) {
 			continue
 		}
 		if !strings.HasSuffix(strings.ToLower(item.User), current) {
-			t.Errorf("未隐藏的任务 %s 运行账户 = %q，应与当前用户 %q 一致", item.Key, item.User, current)
+			t.Errorf("未隐藏的任务 %s 运行账户 = %q，应属于当前用户 %q", item.Key, item.User, current)
 		}
 	}
 	if builtin == 0 {
@@ -176,13 +183,17 @@ func TestChromiumReads360V8Preferences(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 外层 Preferences 只留空壳，真实状态在 360UID*_V8/Preferences 中。
-	if err := os.WriteFile(filepath.Join(profile, "Preferences"), []byte(`{"extensions":{"settings":{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{}}}}`), 0o644); err != nil {
+	// 外层 Preferences 只留空壳或旧副本，真实状态在 360UID*_V8/Preferences 中。
+	outerPrefs := `{"extensions":{"settings":{
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{},
+		"cccccccccccccccccccccccccccccccc":{"location":4,"path":"cccccccccccccccccccccccccccccccc\\1.0_0","state":1}
+	}}}`
+	if err := os.WriteFile(filepath.Join(profile, "Preferences"), []byte(outerPrefs), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	v8Prefs := `{"extensions":{"settings":{
-		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"state":0,"disable_reasons":1},
-		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":{"state":1},
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"location":4,"state":0,"disable_reasons":1},
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":{"location":4,"state":1},
 		"cccccccccccccccccccccccccccccccc":{}
 	}}}`
 	if err := os.MkdirAll(filepath.Join(profile, "360UID123456_V8"), 0o755); err != nil {

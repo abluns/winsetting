@@ -3,7 +3,7 @@
 
 用法：
     python build.py                  # 版本号取自 mygo.json
-    python build.py 0.1.1225         # 指定版本号（写入 exe 与校验文件）
+    python build.py 0.1.1226         # 指定版本号（写入 exe 与校验文件）
     python build.py --fix            # 先自动 gofmt/goimports 再构建
     python build.py --skip-tests     # 跳过单元测试，赶时间时用
     python build.py --skip-check     # 跳过格式、静态检查与单元测试
@@ -46,7 +46,7 @@ MANIFEST = ROOT / "embed.manifest"
 SYSO = ROOT / "rsrc_windows_amd64.syso"
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 
-# 版本号只接受 主.次.修订（可带 -后缀），与 mygo.json 的 大版本.小版本.MMDD 口径一致。
+# 版本号只接受 主.次.修订（可带 -后缀），对应 mygo.json 的大版本.小版本.MMDD。
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
 
 STEP_TOTAL = 6
@@ -127,7 +127,7 @@ def parse_args(argv):
         else:
             version = arg
     if not VERSION_RE.match(version):
-        fail(f"版本号 {version!r} 不合法，应为 主.次.修订，例如 0.1.1225")
+        fail(f"版本号 {version!r} 不合法，应为 主.次.修订，例如 0.1.1226")
     return version, options
 
 
@@ -163,7 +163,7 @@ def find_rsrc(go, env):
     fail("找不到 rsrc，先跑 go install github.com/akavel/rsrc@latest 安装")
 
 
-def detect_environment(env):
+def detect_environment(env, check_mode=False):
     step(1, "环境检查")
     go = shutil.which("go")
     if not go:
@@ -183,14 +183,17 @@ def detect_environment(env):
         fail("未找到 Go 源文件，确认在项目根目录运行")
     info(f"  源文件  : {len(sources)} 个")
 
-    if not ICON_PNG.exists():
-        fail(f"缺少图标文件：{ICON_PNG}")
-    if not MANIFEST.exists():
-        fail(f"缺少清单文件：{MANIFEST}")
-    rsrc = find_rsrc(go, env)
-    info(f"  rsrc    : {rsrc}")
-
-    release_binary(OUTPUT)
+    rsrc = None
+    if check_mode:
+        info("  --check 模式：跳过图标、清单、rsrc 检查与产物占用处理")
+    else:
+        if not ICON_PNG.exists():
+            fail(f"缺少图标文件：{ICON_PNG}")
+        if not MANIFEST.exists():
+            fail(f"缺少清单文件：{MANIFEST}")
+        rsrc = find_rsrc(go, env)
+        info(f"  rsrc    : {rsrc}")
+        release_binary(OUTPUT)
     info()
     return go, sources, rsrc
 
@@ -338,7 +341,7 @@ def encode_png(width, height, pixels):
 def decode_rgba_png(data):
     """解码 8 位非交错 RGBA PNG，返回 (宽, 高, 逐行像素)。"""
     if data[:8] != b"\x89PNG\r\n\x1a\n":
-        sys.exit("图标不是 PNG 文件")
+        raise ValueError("图标不是 PNG 文件")
     pos = 8
     idat = bytearray()
     width = height = 0
@@ -350,7 +353,7 @@ def decode_rgba_png(data):
         if kind == b"IHDR":
             width, height, depth, color, comp, filt, interlace = struct.unpack(">IIBBBBB", chunk)
             if (depth, color, comp, filt, interlace) != (8, 6, 0, 0, 0):
-                sys.exit("图标必须是 8 位非交错 RGBA PNG")
+                raise ValueError("图标必须是 8 位非交错 RGBA PNG")
         elif kind == b"IDAT":
             idat.extend(chunk)
         elif kind == b"IEND":
@@ -381,14 +384,14 @@ def decode_rgba_png(data):
                 pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
                 line[i] = (line[i] + pr) & 0xFF
             elif filt != 0:
-                sys.exit(f"不支持的 PNG 行过滤器：{filt}")
+                raise ValueError(f"不支持的 PNG 行过滤器：{filt}")
         rows.append(bytes(line))
         prev = line
     return width, height, rows
 
 
 def resize_rgba(rows, width, height, size):
-    """预乘 alpha 的区域平均缩放，与 mygo build 一致，避免透明边缘发黑。"""
+    """用预乘 alpha 的区域平均缩放图标，避免透明边缘发黑。"""
     out = bytearray()
     for y in range(size):
         y0 = y * height // size
@@ -415,7 +418,7 @@ def resize_rgba(rows, width, height, size):
 
 
 def png_to_ico(data):
-    """把 assets/icon.png 转成多尺寸 PNG 载荷的 ICO，与 mygo build 的图标组一致。"""
+    """把 assets/icon.png 转成多尺寸 PNG 载荷的 ICO 图标资源。"""
     width, height, rows = decode_rgba_png(data)
     images = [encode_png(size, size, resize_rgba(rows, width, height, size)) for size in ICON_SIZES]
     out = bytearray(struct.pack("<HHH", 0, 1, len(images)))
@@ -446,7 +449,7 @@ def set_group_icon_id(syso_path):
             raw = struct.unpack_from("<I", data, off + 20)[0]
             break
     if raw is None or size is None:
-        sys.exit("rsrc 生成的资源文件缺少 .rsrc 段")
+        raise ValueError("rsrc 生成的资源文件缺少 .rsrc 段")
 
     def entries(rel):
         at = raw + (rel & 0x7FFFFFFF)
@@ -460,7 +463,7 @@ def set_group_icon_id(syso_path):
             struct.pack_into("<I", data, id_field, 1)
         syso_path.write_bytes(data)
         return
-    sys.exit("rsrc 生成的资源文件缺少 RT_GROUP_ICON")
+    raise ValueError("rsrc 生成的资源文件缺少 RT_GROUP_ICON")
 
 
 def build(go, rsrc, version, env):
@@ -534,14 +537,12 @@ def main():
         pass
 
     version, options = parse_args(sys.argv[1:])
-    info("=" * 56)
-    info("WinSetting · 构建")
+    info("WinSetting 构建")
     info(f"模块 {GO_MODULE}   版本 {version}")
-    info("=" * 56)
     info()
 
     env = base_env()
-    go, sources, rsrc = detect_environment(env)
+    go, sources, rsrc = detect_environment(env, options["check"])
     ensure_dependencies(go, env)
     check_format(sources, options["fix"], env, options["skip_check"])
     static_checks(go, env, options["skip_check"])
@@ -559,6 +560,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except ValueError as exc:
+        fail(str(exc))
     except KeyboardInterrupt:
         info()
         info("已取消构建。")

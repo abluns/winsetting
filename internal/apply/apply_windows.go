@@ -80,10 +80,10 @@ func RunApplyHelper(args []string) int {
 	// 记录已安装的发行版：同 tag 重发时靠发布时间区分，避免反复提示同一更新。
 	if tag != "" {
 		if path, err := config.SettingPath(); err == nil {
-			kv := config.ReadSettings(path)
-			kv["installed_release"] = tag
-			kv["installed_release_at"] = releasedAt
-			_ = config.WriteSettings(path, kv)
+			_ = config.UpdateSettings(path, func(settings *config.Settings) {
+				settings.InstalledRelease = tag
+				settings.InstalledReleaseAt = releasedAt
+			})
 		}
 	}
 

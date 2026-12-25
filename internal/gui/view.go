@@ -218,21 +218,20 @@ func (a *App) footer() {
 			}
 		})
 		// 检查更新入口：状态文字随检查结果变化，有更新时点击弹确认框。
-		// 空地址的 Link 只承载点击动作；文字用信号绑定随检查结果变化。
-		ui.Link(a.updateStatusText, "").OnClick(a.onUpdateStatus).
+		// 空地址的 Link 只承载点击动作；文字与配色绑定更新状态信号。
+		ui.Link(func() string { return updateStatusText(a.uState.Get()) }, "").OnClick(a.onUpdateStatus).
 			Style(s.Of(s.FontSize(12), s.NoShrink(true), s.TextColor(func() s.Color {
-				_ = a.updateRev.Get()
-				return a.updateStatusColor()
+				return updateStatusColor(a.uState.Get())
 			})))
 	})
 }
 
 // updateStatusColor 更新状态文字配色：异常红、有新版本强调色、其余次要色。
-func (a *App) updateStatusColor() s.Color {
+func updateStatusColor(state updateState) s.Color {
 	switch {
-	case a.updateErr != "":
+	case state.err != "":
 		return s.Palette.Danger
-	case a.latestRelease != nil && a.updateAvailable:
+	case state.latest != nil && state.available:
 		return s.Palette.Accent
 	default:
 		return s.Palette.TextMuted

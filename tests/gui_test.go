@@ -3,7 +3,11 @@
 package tests
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,11 +22,31 @@ import (
 )
 
 const (
-	testVersion   = "0.1.1225"
 	testOSName    = "Windows 10 (Build 20348)"
 	testWinWidth  = 1000
 	testWinHeight = 700
 )
+
+// testVersion 直接读取 mygo.json，版本号只需在 mygo.json 维护一处。
+var testVersion = loadTestVersion()
+
+func loadTestVersion() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return "0.0.0"
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "mygo.json"))
+	if err != nil {
+		return "0.0.0"
+	}
+	var cfg struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil || cfg.Version == "" {
+		return "0.0.0"
+	}
+	return cfg.Version
+}
 
 // newTestUI 用 MyGo 自带的 ui.NewTester 在无窗口环境挂载完整界面。
 func newTestUI(t *testing.T) *ui.Tester {
@@ -43,7 +67,7 @@ func mustClick(t *testing.T, tt *ui.Tester, name string) {
 // TestHeaderFooter 校验标题、作者链接、版本号与检查更新入口。
 func TestHeaderFooter(t *testing.T) {
 	tt := newTestUI(t)
-	for _, want := range []string{"WinSetting", "作者：", "abluns", "v0.1.1225", "检查更新"} {
+	for _, want := range []string{"WinSetting", "作者：", "abluns", "v" + testVersion, "检查更新"} {
 		if !tt.HasText(want) {
 			t.Errorf("界面缺少文本 %q", want)
 		}
