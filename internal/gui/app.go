@@ -90,7 +90,7 @@ type App struct {
 	// 软件设置与更新检查（settingsTab 页与页脚共用）。
 	settingsTab        *ui.Signal[int]
 	updateSource       update.Source
-	updateMirrors      []string
+	updateMirror       string
 	updates            *update.Client
 	optUpdateSource    *ui.Signal[int]
 	optMirrors         *ui.Signal[string]
@@ -168,8 +168,8 @@ func New(logger *log.Logger, version, osName string) *App {
 		renameName:       ui.NewSignal(""),
 	}
 	a.updateSource = update.NormalizeSource("")
-	a.updateMirrors = params.DefaultMirrors()
-	a.updates = update.NewClient(a.updateMirrors)
+	a.updateMirror = params.DefaultMirror
+	a.updates = update.NewClient(a.updateMirror)
 	a.loadSettings()
 	a.uState.Set(updateState{source: a.updateSource})
 	for _, group := range tweaks.CleanGroups() {
@@ -518,22 +518,23 @@ func (a *App) loadSettings() {
 	a.updateSource = update.NormalizeSource(settings.UpdateSource)
 	a.installedRelease = strings.TrimSpace(settings.InstalledRelease)
 	a.installedReleaseAt = strings.TrimSpace(settings.InstalledReleaseAt)
-	a.updateMirrors, _ = resolveMirrors(settings.UpdateMirrors)
-	a.updates = update.NewClient(a.updateMirrors)
+	a.updateMirror, _ = resolveMirror(settings.UpdateMirror)
+	a.updates = update.NewClient(a.updateMirror)
 	a.optUpdateSource.Set(updateSourceIndex(a.updateSource))
-	a.optMirrors.Set(strings.Join(a.updateMirrors, ","))
+	a.optMirrors.Set(a.updateMirror)
 }
 
-// resolveMirrors 解析界面或配置中的镜像列表：留空或全部无效时回退默认镜像。
-func resolveMirrors(raw string) ([]string, int) {
+// resolveMirror 解析界面或配置中的 CDN 加速地址：留空或非法时回退默认镜像。
+// 第二个返回值表示输入非空但无效。
+func resolveMirror(raw string) (string, bool) {
 	if strings.TrimSpace(raw) == "" {
-		return params.DefaultMirrors(), 0
+		return params.DefaultMirror, false
 	}
-	mirrors, dropped := update.ParseMirrors(raw)
-	if len(mirrors) == 0 {
-		return params.DefaultMirrors(), dropped
+	mirror, ok := update.ParseMirror(raw)
+	if !ok {
+		return params.DefaultMirror, true
 	}
-	return mirrors, dropped
+	return mirror, false
 }
 
 // saveSettings 保存软件设置时保留配置文件里的未知键与其他字段。
@@ -544,7 +545,7 @@ func (a *App) saveSettings() error {
 	}
 	return config.UpdateSettings(path, func(settings *config.Settings) {
 		settings.UpdateSource = string(a.updateSource)
-		settings.UpdateMirrors = strings.Join(a.updateMirrors, ",")
+		settings.UpdateMirror = a.updateMirror
 		settings.InstalledRelease = a.installedRelease
 		settings.InstalledReleaseAt = a.installedReleaseAt
 	})
@@ -556,19 +557,19 @@ func (a *App) applySettings() {
 		a.updateSource = src
 		a.resetUpdateCheck()
 	}
-	// 更新镜像：无效项（非 HTTPS）被忽略并提示；全部无效或留空回退默认镜像。
-	mirrors, dropped := resolveMirrors(a.optMirrors.Get())
-	if !slices.Equal(mirrors, a.updateMirrors) {
-		a.updateMirrors = mirrors
-		a.updates = update.NewClient(mirrors)
+	// CDN 加速地址只能填一个 HTTPS 地址；留空或无效时回退默认镜像。
+	mirror, invalid := resolveMirror(a.optMirrors.Get())
+	if mirror != a.updateMirror {
+		a.updateMirror = mirror
+		a.updates = update.NewClient(mirror)
 	}
 	if err := a.saveSettings(); err != nil {
 		a.toast("设置未保存", "写入设置文件失败："+err.Error(), true)
 		return
 	}
-	if dropped > 0 {
-		a.optMirrors.Set(strings.Join(a.updateMirrors, ","))
-		a.toast("设置已保存", fmt.Sprintf("已忽略 %d 个无效的镜像地址（须为 HTTPS），其余设置已生效", dropped), false)
+	if invalid {
+		a.optMirrors.Set(a.updateMirror)
+		a.toast("设置已保存", "CDN 加速地址须为单个 HTTPS 地址，已使用默认镜像", false)
 		return
 	}
 	a.toast("设置已保存", "更新设置已生效", false)

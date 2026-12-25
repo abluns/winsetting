@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 const (
@@ -19,27 +20,48 @@ const (
 
 // Version 描述当前 Windows 版本。
 type Version struct {
-	Major uint32
-	Minor uint32
-	Build uint32
+	Major         uint32
+	Minor         uint32
+	Build         uint32
+	BuildRevision uint32 // 更新修订号（UBR），如 19045.6390 中的 6390
 }
 
 // String 返回适合界面展示的版本名。
 func (v Version) String() string {
+	name := "Windows 10"
 	if v.Build >= windows11Build {
-		return fmt.Sprintf("Windows 11（Build %d）", v.Build)
+		name = "Windows 11"
 	}
-	return fmt.Sprintf("Windows 10（Build %d）", v.Build)
+	if v.BuildRevision > 0 {
+		return fmt.Sprintf("%s（Build %d.%d）", name, v.Build, v.BuildRevision)
+	}
+	return fmt.Sprintf("%s（Build %d）", name, v.Build)
 }
 
-// CurrentVersion 用 x/sys 的 RtlGetVersion 获取真实版本号，不受兼容性清单影响。
+// CurrentVersion 用 x/sys 的 RtlGetVersion 获取真实版本号，不受兼容性清单影响；
+// 更新修订号 UBR 不在 RtlGetVersion 中，从注册表读取，读不到时按 0 处理。
 func CurrentVersion() Version {
 	info := windows.RtlGetVersion()
 	return Version{
-		Major: info.MajorVersion,
-		Minor: info.MinorVersion,
-		Build: info.BuildNumber,
+		Major:         info.MajorVersion,
+		Minor:         info.MinorVersion,
+		Build:         info.BuildNumber,
+		BuildRevision: readUBR(),
 	}
+}
+
+func readUBR() uint32 {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE,
+		`SOFTWARE\Microsoft\Windows NT\CurrentVersion`, registry.QUERY_VALUE)
+	if err != nil {
+		return 0
+	}
+	defer key.Close()
+	value, _, err := key.GetIntegerValue("UBR")
+	if err != nil || value > 1<<32-1 {
+		return 0
+	}
+	return uint32(value)
 }
 
 // CheckSupported 检查系统是否为 Windows 10 或 Windows 11。

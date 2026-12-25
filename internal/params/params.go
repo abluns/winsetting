@@ -2,7 +2,6 @@
 package params
 
 import (
-	"slices"
 	"strings"
 	"time"
 )
@@ -14,7 +13,8 @@ const (
 	// UserAgent 是更新检查请求的 UA。
 	UserAgent = "winsetting-updater/1.0"
 
-	GitHubAPI  = "https://api.github.com"
+	// GitHubWeb 是 GitHub 网页地址，用于从 releases/latest 的跳转获取最新版本。
+	GitHubWeb  = "https://github.com"
 	GitCodeAPI = "https://api.gitcode.com/api/v5"
 
 	// UpdateCheckCooldown 两次手动检查更新的最小间隔，防止连点触发接口限流。
@@ -29,18 +29,14 @@ const (
 	MirrorTimeout = 5 * time.Second
 )
 
-// defaultMirrors 是配置里没有写镜像时使用的镜像前缀，按顺序尝试。
-// ghfast.top 下载快但不代理 api.github.com（返回 403），查发行版要靠第二个。
-var defaultMirrors = []string{"https://ghfast.top/", "https://gh-proxy.com/"}
-
-// DefaultMirrors 返回默认镜像列表的副本：调用方可以随意改写自己那一份。
-func DefaultMirrors() []string { return slices.Clone(defaultMirrors) }
+// DefaultMirror 是配置里没有写 CDN 加速地址时使用的默认镜像。
+const DefaultMirror = "https://gh-proxy.com/"
 
 // githubHostSuffixes 是属于 GitHub 的主机后缀。
 var githubHostSuffixes = []string{"github.com", "githubusercontent.com"}
 
 // IsGitHubHost 判断主机是否属于 GitHub：发行版页与附件在 github.com，附件实际由
-// githubusercontent.com 的存储提供，api.github.com 用来查发行版。
+// githubusercontent.com 的存储提供。
 func IsGitHubHost(host string) bool {
 	host = strings.ToLower(host)
 	for _, suffix := range githubHostSuffixes {

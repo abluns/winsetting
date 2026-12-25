@@ -273,6 +273,23 @@ func TestEmptyRecycleBinDoesNotFail(t *testing.T) {
 	}
 }
 
+// TestVersionString 校验版本名包含更新修订号，缺失修订号时只显示构建号。
+func TestVersionString(t *testing.T) {
+	cases := []struct {
+		v    winapi.Version
+		want string
+	}{
+		{winapi.Version{Major: 10, Build: 19045, BuildRevision: 6390}, "Windows 10（Build 19045.6390）"},
+		{winapi.Version{Major: 10, Build: 19045}, "Windows 10（Build 19045）"},
+		{winapi.Version{Major: 10, Build: 22631, BuildRevision: 4317}, "Windows 11（Build 22631.4317）"},
+	}
+	for _, tc := range cases {
+		if got := tc.v.String(); got != tc.want {
+			t.Errorf("Version%+v.String() = %q，期望 %q", tc.v, got, tc.want)
+		}
+	}
+}
+
 // TestSupportedWindows 校验本机版本号解析与最低系统要求判定。
 func TestSupportedWindows(t *testing.T) {
 	if err := winapi.CheckSupported(); err != nil {

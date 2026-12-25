@@ -1,7 +1,6 @@
 package gui
 
 import (
-	"slices"
 	"testing"
 
 	"com.aimole/winsetting/internal/params"
@@ -50,21 +49,20 @@ func TestUpdateProgress(t *testing.T) {
 	}
 }
 
-func TestResolveMirrorsFallsBackToDefault(t *testing.T) {
-	for _, raw := range []string{"", "   ", "not-a-url", "http://insecure.example.com/"} {
-		got, dropped := resolveMirrors(raw)
-		if !slices.Equal(got, params.DefaultMirrors()) {
-			t.Errorf("resolveMirrors(%q) = %v，期望默认镜像", raw, got)
-		}
-		if raw == "not-a-url" || raw == "http://insecure.example.com/" {
-			if dropped == 0 {
-				t.Errorf("resolveMirrors(%q) 应报告无效项", raw)
-			}
+func TestResolveMirrorFallsBackToDefault(t *testing.T) {
+	for _, raw := range []string{"", "   "} {
+		got, invalid := resolveMirror(raw)
+		if got != params.DefaultMirror || invalid {
+			t.Errorf("resolveMirror(%q) = %q, %v，期望默认镜像且不算无效", raw, got, invalid)
 		}
 	}
-	custom := "https://m1.example.com/"
-	got, dropped := resolveMirrors(custom + ",not-a-url")
-	if dropped != 1 || !slices.Equal(got, []string{custom}) {
-		t.Errorf("resolveMirrors = %v, dropped=%d", got, dropped)
+	for _, raw := range []string{"not-a-url", "http://insecure.example.com/", "https://a.example.com/,https://b.example.com/"} {
+		got, invalid := resolveMirror(raw)
+		if got != params.DefaultMirror || !invalid {
+			t.Errorf("resolveMirror(%q) = %q, %v，期望回退默认并报告无效", raw, got, invalid)
+		}
+	}
+	if got, invalid := resolveMirror("https://m1.example.com"); got != "https://m1.example.com/" || invalid {
+		t.Errorf("resolveMirror 自定义地址 = %q, %v", got, invalid)
 	}
 }

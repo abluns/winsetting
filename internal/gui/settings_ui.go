@@ -14,15 +14,15 @@ func (a *App) settingsPanel() {
 				ui.Form(func() {
 					// 更新源：页脚「检查更新」与下载都按这里选定的来源请求。
 					ui.Field("更新源：", func() {
-						ui.Segmented(a.optUpdateSource, "GitHub", "GitCode").Style(s.Of(s.Align(s.Start)))
+						ui.Segmented(a.optUpdateSource, "GitHub", "GitCode").Style(s.Of(s.AlignSelf(s.Start)))
 					})
-					// CDN 加速镜像只服务 GitHub（选中 GitCode 时不显示）：直连
-					// GitHub 超时后按顺序改走这些地址；留空则用默认镜像。
+					// CDN 加速地址只服务 GitHub（选中 GitCode 时不显示）：直连
+					// GitHub 超时后改走该地址；留空则用默认镜像。
 					ui.Show(func() bool { return updateSourceAt(a.optUpdateSource.Get()) == update.SourceGitHub }, func() {
-						ui.Field("CDN加速镜像：", func() {
+						ui.Field("CDN加速地址：", func() {
 							ui.TextInput(a.optMirrors).
-								Placeholder("逗号分隔的 HTTPS 地址，留空用默认镜像").
-								Label("CDN加速镜像")
+								Placeholder("https://gh-proxy.com/（留空使用默认镜像）").
+								Label("CDN加速地址")
 						})
 					})
 				})

@@ -23,7 +23,7 @@ const (
 // 辅助进程都通过 LoadSettings / SaveSettings / UpdateSettings 读写。
 type Settings struct {
 	UpdateSource       string
-	UpdateMirrors      string
+	UpdateMirror       string
 	InstalledRelease   string
 	InstalledReleaseAt string
 	extra              map[string]any // 保留用户手工添加的未知键，避免保存时丢失
@@ -31,7 +31,8 @@ type Settings struct {
 
 var knownSettingKeys = map[string]bool{
 	"update_source":        true,
-	"update_mirrors":       true,
+	"update_mirror":        true,
+	"update_mirrors":       true, // 旧版多镜像字段，读取时兼容
 	"installed_release":    true,
 	"installed_release_at": true,
 }
@@ -65,9 +66,13 @@ func LoadSettings(path string) (Settings, error) {
 	if _, err := toml.Decode(string(data), &raw); err != nil {
 		return Settings{}, fmt.Errorf("解析配置文件失败：%w", err)
 	}
+	mirror := settingString(raw, "update_mirrors")
+	if _, ok := raw["update_mirror"]; ok {
+		mirror = settingString(raw, "update_mirror")
+	}
 	settings := Settings{
 		UpdateSource:       settingString(raw, "update_source"),
-		UpdateMirrors:      settingString(raw, "update_mirrors"),
+		UpdateMirror:       mirror,
 		InstalledRelease:   settingString(raw, "installed_release"),
 		InstalledReleaseAt: settingString(raw, "installed_release_at"),
 	}
@@ -90,7 +95,7 @@ func SaveSettings(path string, settings Settings) error {
 		doc[key] = value
 	}
 	doc["update_source"] = settings.UpdateSource
-	doc["update_mirrors"] = settings.UpdateMirrors
+	doc["update_mirror"] = settings.UpdateMirror
 	doc["installed_release"] = settings.InstalledRelease
 	doc["installed_release_at"] = settings.InstalledReleaseAt
 
@@ -124,9 +129,13 @@ func migrateLegacySettings(path string) (Settings, bool) {
 		return Settings{}, false
 	}
 	entries := parseLegacySettings(string(data))
+	mirror := entries["update_mirror"]
+	if mirror == "" {
+		mirror = entries["update_mirrors"]
+	}
 	settings := Settings{
 		UpdateSource:       entries["update_source"],
-		UpdateMirrors:      entries["update_mirrors"],
+		UpdateMirror:       mirror,
 		InstalledRelease:   entries["installed_release"],
 		InstalledReleaseAt: entries["installed_release_at"],
 	}

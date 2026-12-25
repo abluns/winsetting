@@ -3,6 +3,7 @@
 package tests
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -77,22 +78,77 @@ func TestIsNewer(t *testing.T) {
 	}
 }
 
-func TestParseMirrors(t *testing.T) {
-	mirrors, dropped := update.ParseMirrors("https://a.example.com/, https://b.example.com")
-	if dropped != 0 || len(mirrors) != 2 || mirrors[0] != "https://a.example.com/" || mirrors[1] != "https://b.example.com/" {
-		t.Fatalf("ParseMirrors = %v, dropped %d", mirrors, dropped)
+func TestParseMirror(t *testing.T) {
+	mirror, ok := update.ParseMirror(" https://a.example.com ")
+	if !ok || mirror != "https://a.example.com/" {
+		t.Fatalf("ParseMirror = %q, %v", mirror, ok)
 	}
-	// 非 HTTPS 与乱写的一律忽略；「not a url」按空白切成 3 个字段。
-	mirrors, dropped = update.ParseMirrors("http://no.example.com/, not a url, ftp://x/,   ")
-	if len(mirrors) != 0 || dropped != 5 {
-		t.Fatalf("非法镜像应全部忽略：= %v, dropped %d", mirrors, dropped)
+	if mirror, ok := update.ParseMirror("https://a.example.com/"); !ok || mirror != "https://a.example.com/" {
+		t.Fatalf("带斜杠地址应保持原样：%q, %v", mirror, ok)
+	}
+	// 只能填一个地址：逗号或空白分隔的多个地址、非 HTTPS 地址均无效。
+	for _, bad := range []string{
+		"https://a.example.com/,https://b.example.com/",
+		"https://a.example.com/ https://b.example.com/",
+		"http://a.example.com/",
+		"not a url",
+		"",
+		"   ",
+	} {
+		if mirror, ok := update.ParseMirror(bad); ok || mirror != "" {
+			t.Errorf("ParseMirror(%q) = %q, %v，期望无效", bad, mirror, ok)
+		}
 	}
 }
 
-func TestLatestFromSourceBase(t *testing.T) {
-	relJSON := `{"tag_name":"v0.1.1226","name":"0.1.1226","created_at":"2026-12-25T00:00:00Z","assets":[{"name":"WinSetting.exe","browser_download_url":"https://github.com/x/WinSetting.exe","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}]}`
+func TestLatestFromGitHubRedirect(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/abluns/winsetting/releases/latest" {
+		if r.URL.Path != "/abluns/winsetting/releases/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/abluns/winsetting/releases/tag/v0.1.1226", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := update.NewClient("")
+	rel, err := c.LatestFromSourceBase(t.Context(), update.SourceGitHub, srv.URL)
+	if err != nil {
+		t.Fatalf("LatestFromSourceBase: %v", err)
+	}
+	if rel.TagName != "v0.1.1226" {
+		t.Fatalf("TagName = %q", rel.TagName)
+	}
+	asset, err := rel.WindowsAsset()
+	if err != nil || asset.Name != "WinSetting.exe" {
+		t.Fatalf("WindowsAsset = %v, %v", asset, err)
+	}
+	wantAssetURL := srv.URL + "/abluns/winsetting/releases/download/v0.1.1226/WinSetting.exe"
+	if asset.URL != wantAssetURL {
+		t.Fatalf("exe URL = %q，期望 %q", asset.URL, wantAssetURL)
+	}
+	sum, err := rel.ChecksumAsset(asset.Name)
+	if err != nil || sum.URL != wantAssetURL+".sha256" {
+		t.Fatalf("ChecksumAsset = %v, %v", sum, err)
+	}
+}
+
+func TestLatestFromGitHubNoRelease(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := update.NewClient("")
+	if _, err := c.LatestFromSourceBase(t.Context(), update.SourceGitHub, srv.URL); !errors.Is(err, update.ErrNoRelease) {
+		t.Fatalf("404 应返回 ErrNoRelease，得到 %v", err)
+	}
+}
+
+func TestLatestFromGitCodeAPI(t *testing.T) {
+	relJSON := `{"tag_name":"v0.1.1226","name":"0.1.1226","created_at":"2026-12-25T00:00:00Z","assets":[{"name":"WinSetting.exe","browser_download_url":"https://gitcode.com/x/WinSetting.exe","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/abluns/winsetting/releases/latest" || r.URL.RawQuery != "type=latest" {
 			http.NotFound(w, r)
 			return
 		}
@@ -101,8 +157,8 @@ func TestLatestFromSourceBase(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	c := update.NewClient(nil)
-	rel, err := c.LatestFromSourceBase(t.Context(), update.SourceGitHub, srv.URL)
+	c := update.NewClient("")
+	rel, err := c.LatestFromSourceBase(t.Context(), update.SourceGitCode, srv.URL)
 	if err != nil {
 		t.Fatalf("LatestFromSourceBase: %v", err)
 	}
@@ -124,12 +180,12 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSettings 不存在文件：%v", err)
 	}
-	if got.UpdateSource != "" || got.UpdateMirrors != "" || got.InstalledRelease != "" || got.InstalledReleaseAt != "" {
+	if got.UpdateSource != "" || got.UpdateMirror != "" || got.InstalledRelease != "" || got.InstalledReleaseAt != "" {
 		t.Fatalf("不存在的设置文件应返回零值，得到 %+v", got)
 	}
 	want := config.Settings{
 		UpdateSource:       "gitcode",
-		UpdateMirrors:      "https://m1.example.com/,https://m2.example.com/",
+		UpdateMirror:       "https://m1.example.com/",
 		InstalledRelease:   "v0.1.1225",
 		InstalledReleaseAt: "2026-12-25T00:00:00Z",
 	}
@@ -140,7 +196,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSettings: %v", err)
 	}
-	if got.UpdateSource != want.UpdateSource || got.UpdateMirrors != want.UpdateMirrors ||
+	if got.UpdateSource != want.UpdateSource || got.UpdateMirror != want.UpdateMirror ||
 		got.InstalledRelease != want.InstalledRelease || got.InstalledReleaseAt != want.InstalledReleaseAt {
 		t.Fatalf("LoadSettings = %+v，期望 %+v", got, want)
 	}
@@ -153,7 +209,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := config.UpdateSettings(path, func(settings *config.Settings) {
-		settings.UpdateMirrors = ""
+		settings.UpdateMirror = ""
 	}); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
@@ -161,7 +217,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSettings: %v", err)
 	}
-	if got.UpdateMirrors != "" || got.UpdateSource != "gitcode" || got.InstalledRelease != want.InstalledRelease {
+	if got.UpdateMirror != "" || got.UpdateSource != "gitcode" || got.InstalledRelease != want.InstalledRelease {
 		t.Fatalf("UpdateSettings 后 = %+v", got)
 	}
 	raw, err = os.ReadFile(path)
@@ -185,7 +241,7 @@ func TestSettingsMigratesLegacyIni(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSettings 迁移：%v", err)
 	}
-	if got.UpdateSource != "gitcode" || got.UpdateMirrors != "https://m1.example.com/" || got.InstalledRelease != "v0.1.1225" {
+	if got.UpdateSource != "gitcode" || got.UpdateMirror != "https://m1.example.com/" || got.InstalledRelease != "v0.1.1225" {
 		t.Fatalf("迁移结果 = %+v", got)
 	}
 	if _, err := os.Stat(path); err != nil {
