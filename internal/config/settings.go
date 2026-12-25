@@ -32,7 +32,6 @@ type Settings struct {
 var knownSettingKeys = map[string]bool{
 	"update_source":        true,
 	"update_mirror":        true,
-	"update_mirrors":       true, // 旧版多镜像字段，读取时兼容
 	"installed_release":    true,
 	"installed_release_at": true,
 }
@@ -48,16 +47,12 @@ func SettingPath() (string, error) {
 	return filepath.Join(dir, "config.toml"), nil
 }
 
-// LoadSettings 读取 TOML 配置。文件不存在时尝试迁移同目录旧版 settings.ini；
-// 均不存在返回零值与 nil。文件存在但解析失败返回错误，调用方不应静默用默认值
-// 覆盖用户配置。
+// LoadSettings 读取 TOML 配置。文件不存在返回零值与 nil。文件存在但解析失败
+// 返回错误，调用方不应静默用默认值覆盖用户配置。
 func LoadSettings(path string) (Settings, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			if settings, ok := migrateLegacySettings(path); ok {
-				return settings, nil
-			}
 			return Settings{}, nil
 		}
 		return Settings{}, err
@@ -66,13 +61,9 @@ func LoadSettings(path string) (Settings, error) {
 	if _, err := toml.Decode(string(data), &raw); err != nil {
 		return Settings{}, fmt.Errorf("解析配置文件失败：%w", err)
 	}
-	mirror := settingString(raw, "update_mirrors")
-	if _, ok := raw["update_mirror"]; ok {
-		mirror = settingString(raw, "update_mirror")
-	}
 	settings := Settings{
 		UpdateSource:       settingString(raw, "update_source"),
-		UpdateMirror:       mirror,
+		UpdateMirror:       settingString(raw, "update_mirror"),
 		InstalledRelease:   settingString(raw, "installed_release"),
 		InstalledReleaseAt: settingString(raw, "installed_release_at"),
 	}
@@ -118,49 +109,6 @@ func UpdateSettings(path string, fn func(*Settings)) error {
 	}
 	fn(&settings)
 	return SaveSettings(path, settings)
-}
-
-// migrateLegacySettings 把旧版 settings.ini 一次性迁移为 config.toml。
-// 迁移成功后才删除旧文件；写入失败则保留旧文件，下次启动重试。
-func migrateLegacySettings(path string) (Settings, bool) {
-	legacy := filepath.Join(filepath.Dir(path), "settings.ini")
-	data, err := os.ReadFile(legacy)
-	if err != nil {
-		return Settings{}, false
-	}
-	entries := parseLegacySettings(string(data))
-	mirror := entries["update_mirror"]
-	if mirror == "" {
-		mirror = entries["update_mirrors"]
-	}
-	settings := Settings{
-		UpdateSource:       entries["update_source"],
-		UpdateMirror:       mirror,
-		InstalledRelease:   entries["installed_release"],
-		InstalledReleaseAt: entries["installed_release_at"],
-	}
-	if err := SaveSettings(path, settings); err != nil {
-		return Settings{}, false
-	}
-	_ = os.Remove(legacy)
-	return settings, true
-}
-
-// parseLegacySettings 解析旧版 key=value 格式；# 或 ; 开头的行是注释。
-func parseLegacySettings(content string) map[string]string {
-	kv := map[string]string{}
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		kv[strings.TrimSpace(key)] = strings.TrimSpace(value)
-	}
-	return kv
 }
 
 func settingString(raw map[string]any, key string) string {

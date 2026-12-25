@@ -59,7 +59,7 @@ python build.py --check          # 只跑检查与测试
 
 | 路径 | 说明 |
 |---|---|
-| `%AppData%\com.aimole.winsetting\config.toml` | 软件设置（TOML）；首次升级自动迁移旧版 `settings.ini` |
+| `%AppData%\com.aimole.winsetting\config.toml` | 软件设置（TOML） |
 | `%AppData%\com.aimole.winsetting\winsetting.log` | 程序日志 |
 | `%LocalAppData%\com.aimole.winsetting` | 本地缓存 |
 

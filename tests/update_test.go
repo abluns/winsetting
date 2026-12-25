@@ -229,29 +229,6 @@ func TestSettingsRoundTrip(t *testing.T) {
 	}
 }
 
-func TestSettingsMigratesLegacyIni(t *testing.T) {
-	dir := t.TempDir()
-	legacy := filepath.Join(dir, "settings.ini")
-	content := "# 旧版配置\nupdate_source=gitcode\nupdate_mirrors=https://m1.example.com/\ninstalled_release=v0.1.1225\n"
-	if err := os.WriteFile(legacy, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "config.toml")
-	got, err := config.LoadSettings(path)
-	if err != nil {
-		t.Fatalf("LoadSettings 迁移：%v", err)
-	}
-	if got.UpdateSource != "gitcode" || got.UpdateMirror != "https://m1.example.com/" || got.InstalledRelease != "v0.1.1225" {
-		t.Fatalf("迁移结果 = %+v", got)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Errorf("应生成 config.toml：%v", err)
-	}
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Errorf("旧 settings.ini 应在迁移成功后删除，err=%v", err)
-	}
-}
-
 func TestSettingsMalformedKeepsFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	bad := "not valid toml = ["
