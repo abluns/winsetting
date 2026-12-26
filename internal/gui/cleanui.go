@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"com.aimole/winsetting/internal/tweaks"
+	"com.aimole/winsetting/internal/update"
 )
 
 var cleanResultColumns = []ui.TableColumn{
@@ -61,7 +62,7 @@ func (a *App) cleanPanel() {
 										}
 									case 2:
 										if r.Bytes > 0 {
-											ui.Text(formatBytes(r.Bytes)).Style(tableCellTextStyle)
+											ui.Text(update.FormatBytes(r.Bytes)).Style(tableCellTextStyle)
 										} else {
 											ui.Text("-").Style(tableCellTextStyle)
 										}
@@ -190,9 +191,9 @@ func (a *App) cleanSummary() string {
 	}
 	switch a.cleanStage.Get() {
 	case "scanned":
-		return fmt.Sprintf("扫描结果：预计可清理 %d 项，约 %s；确认后点击「开始清理」", count, formatBytes(bytes))
+		return fmt.Sprintf("扫描结果：预计可清理 %d 项，约 %s；确认后点击「开始清理」", count, update.FormatBytes(bytes))
 	case "cleaned":
-		summary := fmt.Sprintf("清理结果：已删除 %d 项，释放 %s", count, formatBytes(bytes))
+		summary := fmt.Sprintf("清理结果：已删除 %d 项，释放 %s", count, update.FormatBytes(bytes))
 		if failed > 0 {
 			summary += fmt.Sprintf("，跳过 %d 项", failed)
 		}
@@ -226,7 +227,7 @@ func (a *App) scanClean() {
 	go func() {
 		started := time.Now()
 		rows := tweaks.ScanCleanSelected(ids)
-		summary := fmt.Sprintf("扫描完成：预计可清理 %d 项，约 %s", cleanRowsCount(rows), formatBytes(cleanRowsBytes(rows)))
+		summary := fmt.Sprintf("扫描完成：预计可清理 %d 项，约 %s", cleanRowsCount(rows), update.FormatBytes(cleanRowsBytes(rows)))
 		a.logf("自定义清理扫描：%s，耗时 %v", summary, time.Since(started).Round(time.Millisecond))
 		a.update(func() {
 			a.busy.Set(false)
@@ -254,7 +255,7 @@ func (a *App) cleanSelected() {
 		started := time.Now()
 		res := tweaks.CleanSelected(ids)
 		rows := cleanupRowsFromResult(res)
-		summary := fmt.Sprintf("已处理 %d 个清理项，释放 %s，删除 %d 项", len(rows), formatBytes(res.Freed()), res.Removed())
+		summary := fmt.Sprintf("已处理 %d 个清理项，释放 %s，删除 %d 项", len(rows), update.FormatBytes(res.Freed()), res.Removed())
 		if res.Failed() > 0 {
 			summary += fmt.Sprintf("，跳过 %d 项", res.Failed())
 		}

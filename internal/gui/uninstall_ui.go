@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"com.aimole/winsetting/internal/uninstall"
+	"com.aimole/winsetting/internal/update"
 )
 
 var programColumns = []ui.TableColumn{
@@ -62,7 +63,7 @@ func (a *App) uninstallPanel() {
 					case 2:
 						ui.Text(orDash(p.InstallDate)).Style(tableCellTextStyle)
 					case 3:
-						ui.Text(formatBytes(int64(p.SizeBytes))).Style(tableCellTextStyle)
+						ui.Text(update.FormatBytes(int64(p.SizeBytes))).Style(tableCellTextStyle)
 					case 4:
 						ui.Text(orDash(p.Version)).Style(tableCellTextStyle)
 					}

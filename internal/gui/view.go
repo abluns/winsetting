@@ -5,6 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"com.aimole/winsetting/assets"
+	"com.aimole/winsetting/internal/update"
 )
 
 // appIcon 是 header 与程序共用的蓝色齿轮图标，只解码一次。
@@ -219,7 +220,7 @@ func (a *App) footer() {
 		})
 		// 检查更新入口：状态文字随检查结果变化，有更新时点击弹确认框。
 		// 空地址的 Link 只承载点击动作；文字与配色绑定更新状态信号。
-		ui.Link(func() string { return updateStatusText(a.uState.Get()) }, "").OnClick(a.onUpdateStatus).
+		ui.Link(func() string { return update.StatusText(a.uState.Get()) }, "").OnClick(a.onUpdateStatus).
 			Style(s.Of(s.FontSize(12), s.NoShrink(true), s.TextColor(func() s.Color {
 				return updateStatusColor(a.uState.Get())
 			})))
@@ -227,11 +228,11 @@ func (a *App) footer() {
 }
 
 // updateStatusColor 更新状态文字配色：异常红、有新版本强调色、其余次要色。
-func updateStatusColor(state updateState) s.Color {
+func updateStatusColor(state update.State) s.Color {
 	switch {
-	case state.err != "":
+	case state.Err != "":
 		return s.Palette.Danger
-	case state.latest != nil && state.available:
+	case state.Latest != nil && state.Available:
 		return s.Palette.Accent
 	default:
 		return s.Palette.TextMuted

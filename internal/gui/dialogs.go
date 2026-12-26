@@ -52,10 +52,10 @@ func (a *App) dialogs() {
 	// 更新确认框：确认后进入下载与校验流程。
 	ui.Dialog(a.updateAskOpen, func(panel ui.Element) {
 		state := a.uState.Get()
-		updateDialogHeader(panel, state.latest)
+		updateDialogHeader(panel, state.Latest)
 		ui.Text(fmt.Sprintf(`将从 %s 下载新版，校验 SHA256 通过后关闭并重启软件。
 
-更新前请保存正在编辑的内容。`, update.SourceName(state.source))).Style(cardDescStyle)
+更新前请保存正在编辑的内容。`, update.SourceName(state.Source))).Style(cardDescStyle)
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Justify(s.End), s.Width(s.Fill))).Children(func() {
 			ui.Button("取消").OnClick(func() { a.updateAskOpen.Set(false) })
 			// 确认更新会重启程序，按钮按 destructive 样式显示。
@@ -69,13 +69,13 @@ func (a *App) dialogs() {
 	// 下载进度框：被遮罩/Esc 关掉时立刻恢复，进行中只能通过「取消下载」结束。
 	ui.Dialog(a.updateDlgOpen, func(panel ui.Element) {
 		state := a.uState.Get()
-		updateDialogHeader(panel, state.latest)
-		ui.ProgressBar(func() float64 { return updateProgressValue(a.uState.Get()) }).Style(s.Of(s.Width(s.Fill)))
-		ui.Text(func() string { return updateProgressText(a.uState.Get()) }).Style(cardDescStyle)
-		ui.Show(func() bool { return a.uState.Get().phase == updatePhaseDownload }, func() {
+		updateDialogHeader(panel, state.Latest)
+		ui.ProgressBar(func() float64 { return update.ProgressValue(a.uState.Get()) }).Style(s.Of(s.Width(s.Fill)))
+		ui.Text(func() string { return update.ProgressText(a.uState.Get()) }).Style(cardDescStyle)
+		ui.Show(func() bool { return a.uState.Get().Phase == update.PhaseDownload }, func() {
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Justify(s.End), s.Width(s.Fill))).Children(func() {
 				ui.Button(func() string {
-					if a.uState.Get().cancelling {
+					if a.uState.Get().Cancelling {
 						return "正在取消…"
 					}
 					return "取消下载"
@@ -85,7 +85,7 @@ func (a *App) dialogs() {
 	})
 	// 下载进行中拒绝 Esc/点遮罩关闭：信号被写回 false 时立刻恢复为 true。
 	ui.Watch(a.updateDlgOpen.Get, func(on, _ bool) {
-		if !on && a.uState.Peek().phase != updatePhaseIdle {
+		if !on && a.uState.Peek().Phase != update.PhaseIdle {
 			a.updateDlgOpen.Set(true)
 		}
 	})
