@@ -13,7 +13,7 @@ const (
 	// UserAgent 是更新检查请求的 UA。
 	UserAgent = "winsetting-updater/1.0"
 
-	// GitHubWeb 是 GitHub 网页地址，用于从 releases/latest 的跳转获取最新版本。
+	// GitHubWeb 是 GitHub 网页地址，用于从最新发行版附件 latest.json 获取版本信息。
 	GitHubWeb  = "https://github.com"
 	GitCodeAPI = "https://api.gitcode.com/api/v5"
 

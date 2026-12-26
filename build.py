@@ -15,7 +15,7 @@
     3 代码格式         gofmt 检查（--fix 时改写），可选 goimports
     4 静态检查         go vet，装了 staticcheck 也一并跑
     5 单元测试         go test ./...
-    6 构建与校验       生成图标资源、注入版本编译 exe，生成 SHA256 校验文件
+    6 构建与校验       生成图标资源、注入版本编译 exe，生成 SHA256 校验文件与 latest.json 更新清单
 
 只在 Windows 上构建：产物固定为 dist/windows-amd64/WinSetting.exe（GUI 子系统）。
 退出码：0 成功，1 失败。交互式终端才等待回车，CI 或脚本调用不会卡住。
@@ -32,6 +32,7 @@ import sys
 import tempfile
 import time
 import zlib
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -40,14 +41,17 @@ APP_NAME = CONFIG["name"]
 EXE_NAME = f"{APP_NAME}.exe"
 OUTPUT = ROOT / "dist" / "windows-amd64" / EXE_NAME
 GO_MODULE = "com.aimole/winsetting"
+RELEASE_REPO = "abluns/winsetting"
+LATEST_MANIFEST = "latest.json"
 BUILD_TAG = "mygo_nowebview"  # 去掉 exe 里的 WebView2 加载代码
 ICON_PNG = ROOT / CONFIG["icon"]
 MANIFEST = ROOT / "embed.manifest"
 SYSO = ROOT / "rsrc_windows_amd64.syso"
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 
-# 版本号只接受 主.次.修订（可带 -后缀），对应 mygo.json 的大版本.小版本.MMDD。
-VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
+# 版本号接受 主.次.修订 或 主.次.修订.序号（可带 -后缀），对应 mygo.json 的
+# 大版本.小版本.MMDD，同一天多次发布用第四段序号区分，例如 0.1.1226.1。
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?(-[0-9A-Za-z.]+)?$")
 
 STEP_TOTAL = 6
 
@@ -127,7 +131,7 @@ def parse_args(argv):
         else:
             version = arg
     if not VERSION_RE.match(version):
-        fail(f"版本号 {version!r} 不合法，应为 主.次.修订，例如 0.1.1226")
+        fail(f"版本号 {version!r} 不合法，应为 主.次.修订 或 主.次.修订.序号，例如 0.1.1226 / 0.1.1226.1")
     return version, options
 
 
@@ -516,11 +520,29 @@ def build(go, rsrc, version, env):
     checksum = OUTPUT.with_name(OUTPUT.name + ".sha256")
     checksum.write_bytes(f"{digest}  {OUTPUT.name}\n".encode("utf-8"))
 
+    # 更新清单随发行版附件一起上传，客户端从 releases/latest/download/latest.json 读取。
+    tag = f"v{version}"
+    manifest = OUTPUT.with_name(LATEST_MANIFEST)
+    manifest.write_bytes((json.dumps({
+        "version": version,
+        "tag": tag,
+        "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "assets": {
+            "windows-amd64": {
+                "name": OUTPUT.name,
+                "url": f"https://github.com/{RELEASE_REPO}/releases/download/{tag}/{OUTPUT.name}",
+                "size": OUTPUT.stat().st_size,
+                "sha256": digest,
+            },
+        },
+    }, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
     size_mb = OUTPUT.stat().st_size / 1024 / 1024
     info()
     info("  构建成功")
     info(f"    程序    : {OUTPUT}")
     info(f"    校验    : {checksum}")
+    info(f"    清单    : {manifest}")
     info(f"    版本    : {version}（mygo.json / -X 注入）")
     info(f"    体积    : {size_mb:.2f} MB")
     info(f"    SHA256  : {digest}")

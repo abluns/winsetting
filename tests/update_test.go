@@ -23,6 +23,7 @@ func TestParseVersionAndCompare(t *testing.T) {
 	}{
 		{"v0.1.1225", "0.1.1225"},
 		{"0.1.1226", "0.1.1226"},
+		{"v0.1.1226.1", "0.1.1226.1"},
 		{"release-0.2.101", "0.2.101"},
 	}
 	for _, c := range cases {
@@ -49,6 +50,17 @@ func TestParseVersionAndCompare(t *testing.T) {
 	vSemver, _ := update.ParseVersion("0.1.999")
 	if v1225.Compare(vSemver) != 1 {
 		t.Fatal("0.1.1225 应大于 0.1.999（第三段 1225 > 999）")
+	}
+	// 同一天多次发布追加第四段序号：0.1.1226.1 > 0.1.1226，且序号按数字比较。
+	v1226, _ := update.ParseVersion("0.1.1226")
+	v1226_1, _ := update.ParseVersion("v0.1.1226.1")
+	v1226_2, _ := update.ParseVersion("0.1.1226.2")
+	v1226_10, _ := update.ParseVersion("0.1.1226.10")
+	if v1226_1.Compare(v1226) != 1 || v1226.Compare(v1226_1) != -1 {
+		t.Fatal("0.1.1226.1 应大于 0.1.1226")
+	}
+	if v1226_2.Compare(v1226_1) != 1 || v1226_10.Compare(v1226_2) != 1 {
+		t.Fatal("第四段序号应按数字比较：0.1.1226.10 > 0.1.1226.2 > 0.1.1226.1")
 	}
 }
 
@@ -101,13 +113,18 @@ func TestParseMirror(t *testing.T) {
 	}
 }
 
-func TestLatestFromGitHubRedirect(t *testing.T) {
+func TestLatestFromGitHubManifest(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/abluns/winsetting/releases/latest" {
+		if r.URL.Path != "/abluns/winsetting/releases/latest/download/latest.json" {
 			http.NotFound(w, r)
 			return
 		}
-		http.Redirect(w, r, "/abluns/winsetting/releases/tag/v0.1.1226", http.StatusFound)
+		if got := r.Header.Get("Accept"); got != "application/json" {
+			t.Errorf("Accept = %q，期望 application/json", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"version":"0.1.1226","tag":"v0.1.1226","published_at":"2026-12-25T14:24:31Z","notes":"更新说明","assets":{"windows-amd64":{"name":"WinSetting.exe","url":"http://` + r.Host + `/abluns/winsetting/releases/download/v0.1.1226/WinSetting.exe","size":18743296,"sha256":"` + sha + `"}}}`))
 	}))
 	t.Cleanup(srv.Close)
 
@@ -116,20 +133,46 @@ func TestLatestFromGitHubRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LatestFromSourceBase: %v", err)
 	}
-	if rel.TagName != "v0.1.1226" {
-		t.Fatalf("TagName = %q", rel.TagName)
+	if rel.TagName != "v0.1.1226" || rel.Name != "0.1.1226" {
+		t.Fatalf("TagName = %q，Name = %q", rel.TagName, rel.Name)
+	}
+	if rel.CreatedAt.IsZero() || rel.Body != "更新说明" {
+		t.Fatalf("CreatedAt = %v，Body = %q", rel.CreatedAt, rel.Body)
 	}
 	asset, err := rel.WindowsAsset()
 	if err != nil || asset.Name != "WinSetting.exe" {
 		t.Fatalf("WindowsAsset = %v, %v", asset, err)
 	}
 	wantAssetURL := srv.URL + "/abluns/winsetting/releases/download/v0.1.1226/WinSetting.exe"
-	if asset.URL != wantAssetURL {
-		t.Fatalf("exe URL = %q，期望 %q", asset.URL, wantAssetURL)
+	if asset.URL != wantAssetURL || asset.Size != 18743296 {
+		t.Fatalf("exe 附件 = %+v，期望 URL %q", asset, wantAssetURL)
 	}
-	sum, err := rel.ChecksumAsset(asset.Name)
-	if err != nil || sum.URL != wantAssetURL+".sha256" {
-		t.Fatalf("ChecksumAsset = %v, %v", sum, err)
+	sum, err := c.Checksum(t.Context(), rel, asset)
+	if err != nil || sum != sha {
+		t.Fatalf("Checksum = %q, %v，期望 %q", sum, err, sha)
+	}
+}
+
+func TestLatestFromGitHubManifestMalformed(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"非 JSON", "not json"},
+		{"缺少附件", `{"version":"0.1.1226","tag":"v0.1.1226","assets":{}}`},
+		{"缺少校验值", `{"version":"0.1.1226","tag":"v0.1.1226","assets":{"windows-amd64":{"name":"WinSetting.exe","url":"https://example.com/WinSetting.exe","sha256":"bad"}}}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(c.body))
+			}))
+			t.Cleanup(srv.Close)
+			client := update.NewClient("")
+			if _, err := client.LatestFromSourceBase(t.Context(), update.SourceGitHub, srv.URL); err == nil {
+				t.Fatal("无效更新清单应报错")
+			}
+		})
 	}
 }
 
