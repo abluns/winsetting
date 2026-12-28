@@ -116,10 +116,10 @@ func scanBrokenShortcuts(dirs []string) scanStat {
 	var st scanStat
 	seen := map[string]bool{}
 	for _, dir := range dirs {
-		if dir == "" {
+		clean := absDir(dir)
+		if clean == "" {
 			continue
 		}
-		clean := filepath.Clean(dir)
 		if seen[strings.ToLower(clean)] {
 			continue
 		}
@@ -145,24 +145,23 @@ func scanBrokenShortcuts(dirs []string) scanStat {
 }
 
 func scanDownloads(category string) scanStat {
-	dir := filepath.Join(os.Getenv("USERPROFILE"), "Downloads")
-	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() {
-		return scanStat{}
-	}
+	return scanDownloadsIn(downloadsDir(), category)
+}
+
+// ScanDownloadsIn 扫描指定下载目录顶层的匹配文件，返回文件数与总字节数。
+func ScanDownloadsIn(dir, category string) (count int, bytes int64) {
+	st := scanDownloadsIn(dir, category)
+	return st.count, st.bytes
+}
+
+func scanDownloadsIn(dir, category string) scanStat {
+	targets, _ := downloadTargets(dir, category)
 	var st scanStat
-	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return nil
-		}
-		if !downloadMatches(category, entry.Name()) {
-			return nil
-		}
+	for _, entry := range targets {
 		st.count++
 		if info, err := entry.Info(); err == nil {
 			st.bytes += info.Size()
 		}
-		return nil
-	})
+	}
 	return st
 }

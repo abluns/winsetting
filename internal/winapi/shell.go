@@ -25,15 +25,23 @@ const (
 
 	// eUnexpected 是 SHEmptyRecycleBin 在回收站已经为空时返回的 HRESULT。
 	eUnexpected = 0x8000FFFF
+
+	hwndBroadcast   = 0xffff
+	wmSettingChange = 0x001a
+	smtoAbortIfHung = 0x0002
+
+	moveFileDelayUntilReboot = 0x00000004
 )
 
 var (
 	shell32 = windows.NewLazySystemDLL("shell32.dll")
+	user32  = windows.NewLazySystemDLL("user32.dll")
 
-	procShellExecuteEx    = shell32.NewProc("ShellExecuteExW")
-	procSHChangeNotify    = shell32.NewProc("SHChangeNotify")
-	procSHEmptyRecycleBin = shell32.NewProc("SHEmptyRecycleBinW")
-	procSHQueryRecycleBin = shell32.NewProc("SHQueryRecycleBinW")
+	procShellExecuteEx     = shell32.NewProc("ShellExecuteExW")
+	procSHChangeNotify     = shell32.NewProc("SHChangeNotify")
+	procSHEmptyRecycleBin  = shell32.NewProc("SHEmptyRecycleBinW")
+	procSHQueryRecycleBin  = shell32.NewProc("SHQueryRecycleBinW")
+	procSendMessageTimeout = user32.NewProc("SendMessageTimeoutW")
 )
 
 // shQueryRBInfo 对应 Win32 SHQUERYRBINFO。
@@ -151,6 +159,9 @@ func StartExplorerIfNeeded() error {
 
 // ForceRemoveFile 清除文件隐藏、系统、只读属性后再删除，用于图标缓存等文件。
 func ForceRemoveFile(path string) error {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return os.Remove(path)
+	}
 	if ptr, err := windows.UTF16PtrFromString(path); err == nil {
 		if attrs, err := windows.GetFileAttributes(ptr); err == nil {
 			attrs &^= windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM | windows.FILE_ATTRIBUTE_READONLY
@@ -158,4 +169,57 @@ func ForceRemoveFile(path string) error {
 		}
 	}
 	return os.Remove(path)
+}
+
+// NotifyEnvironmentChanged 广播环境变量变更，使资源管理器与新启动的进程读取最新 PATH。
+func NotifyEnvironmentChanged() {
+	env, err := windows.UTF16PtrFromString("Environment")
+	if err != nil {
+		return
+	}
+	var result uintptr
+	_, _, _ = procSendMessageTimeout.Call(
+		hwndBroadcast,
+		wmSettingChange,
+		0,
+		uintptr(unsafe.Pointer(env)),
+		smtoAbortIfHung,
+		5000,
+		uintptr(unsafe.Pointer(&result)),
+	)
+}
+
+// DeleteFileOnReboot 把被占用的文件安排到下次重启时由系统删除。
+func DeleteFileOnReboot(path string) error {
+	ptr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(ptr, nil, moveFileDelayUntilReboot)
+}
+
+// KnownFolder 返回系统已知文件夹的真实路径；id 为 nil 或查询失败时退回 fallback。
+func KnownFolder(id *windows.KNOWNFOLDERID, fallback string) string {
+	if id != nil {
+		if dir, err := windows.KnownFolderPath(id, windows.KF_FLAG_DEFAULT); err == nil && dir != "" {
+			return dir
+		}
+	}
+	return fallback
+}
+
+// IsLocalFixedPath 报告绝对路径是否位于本地固定磁盘（排除 UNC、相对路径、光驱和可移动盘）。
+func IsLocalFixedPath(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	volume := filepath.VolumeName(path)
+	if len(volume) != 2 || volume[1] != ':' {
+		return false
+	}
+	ptr, err := windows.UTF16PtrFromString(volume + `\`)
+	if err != nil {
+		return false
+	}
+	return windows.GetDriveType(ptr) == windows.DRIVE_FIXED
 }

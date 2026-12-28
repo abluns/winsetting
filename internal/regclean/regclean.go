@@ -301,6 +301,7 @@ func scanStartup() []Finding {
 		{registry.LOCAL_MACHINE, "HKLM", `SOFTWARE\Microsoft\Windows\CurrentVersion\Run`},
 		{registry.LOCAL_MACHINE, "HKLM", `SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce`},
 		{registry.LOCAL_MACHINE, "HKLM", `SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run`},
+		{registry.LOCAL_MACHINE, "HKLM", `SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce`},
 	}
 	var findings []Finding
 	for _, item := range targets {
@@ -604,29 +605,35 @@ func scanTypeLib() []Finding {
 		}
 		for _, version := range versions {
 			verPath := base + `\` + guid + `\` + version
-			platforms := []string{`0\win64`, `0\win32`, `0\win16`}
+			languages, err := winreg.SubKeys(registry.LOCAL_MACHINE, verPath)
+			if err != nil {
+				continue
+			}
 			checked := false
+			valid := false
 			missing := ""
-			for _, platform := range platforms {
-				value, ok := winreg.GetString(registry.LOCAL_MACHINE, verPath+`\`+platform, "")
-				if !ok || strings.TrimSpace(value) == "" {
-					continue
+			for _, language := range languages {
+				for _, platform := range []string{`win64`, `win32`, `win16`} {
+					value, ok := winreg.GetString(registry.LOCAL_MACHINE, verPath+`\`+language+`\`+platform, "")
+					if !ok || strings.TrimSpace(value) == "" {
+						continue
+					}
+					checked = true
+					resolved := typeLibFile(value)
+					// 系统目录下的类型库或无法解析为文件路径的值由系统管理，视为有效。
+					if resolved == "" || !looksLikePath(resolved) || isSystemPath(resolved) || fileExists(resolved) {
+						valid = true
+						break
+					}
+					if missing == "" {
+						missing = resolved
+					}
 				}
-				checked = true
-				resolved := typeLibFile(value)
-				// 系统目录下的类型库或无法解析为文件路径的值由系统管理，视为有效。
-				if resolved == "" || !looksLikePath(resolved) || isSystemPath(resolved) {
-					missing = ""
-					break
-				}
-				if !fileExists(resolved) {
-					missing = resolved
-				} else {
-					missing = ""
+				if valid {
 					break
 				}
 			}
-			if checked && missing != "" {
+			if checked && !valid && missing != "" {
 				findings = append(findings, findingFor(CatTypeLib, label, "HKLM", verPath, "", true, "类型库文件不存在："+missing))
 			}
 		}

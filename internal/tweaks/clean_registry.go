@@ -142,29 +142,17 @@ var cleanHandlers = map[string]cleanHandler{
 	}},
 	"system.start_menu_shortcuts": {scan: func() (int, int64, string) {
 		var st scanStat
-		st.add(scanBrokenShortcuts([]string{
-			filepath.Join(os.Getenv("ProgramData"), "Microsoft", "Windows", "Start Menu", "Programs"),
-			filepath.Join(os.Getenv("APPDATA"), "Microsoft", "Windows", "Start Menu", "Programs"),
-		}))
+		st.add(scanBrokenShortcuts(startMenuShortcutDirs()))
 		return scanStatOut(st)
 	}, run: func() cleanOutcome {
-		return cleanBrokenShortcuts([]string{
-			filepath.Join(os.Getenv("ProgramData"), "Microsoft", "Windows", "Start Menu", "Programs"),
-			filepath.Join(os.Getenv("APPDATA"), "Microsoft", "Windows", "Start Menu", "Programs"),
-		})
+		return cleanBrokenShortcuts(startMenuShortcutDirs())
 	}},
 	"system.desktop_shortcuts": {scan: func() (int, int64, string) {
 		var st scanStat
-		st.add(scanBrokenShortcuts([]string{
-			filepath.Join(os.Getenv("USERPROFILE"), "Desktop"),
-			filepath.Join(os.Getenv("PUBLIC"), "Desktop"),
-		}))
+		st.add(scanBrokenShortcuts(desktopShortcutDirs()))
 		return scanStatOut(st)
 	}, run: func() cleanOutcome {
-		return cleanBrokenShortcuts([]string{
-			filepath.Join(os.Getenv("USERPROFILE"), "Desktop"),
-			filepath.Join(os.Getenv("PUBLIC"), "Desktop"),
-		})
+		return cleanBrokenShortcuts(desktopShortcutDirs())
 	}},
 	"system.driver_logs": {scan: func() (int, int64, string) {
 		var st scanStat
@@ -191,9 +179,7 @@ var cleanHandlers = map[string]cleanHandler{
 		var st scanStat
 		st.add(scanRules(networkUsageRules()))
 		return scanStatOut(st)
-	}, run: func() cleanOutcome {
-		return cleanRules(networkUsageRules())
-	}},
+	}, run: cleanNetworkUsage},
 	"system.network_cache": {scan: func() (int, int64, string) {
 		var st scanStat
 		st.add(scanRules(webCacheRules()))

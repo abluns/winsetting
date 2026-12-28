@@ -10,18 +10,21 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
+	"com.aimole/winsetting/internal/winapi"
 	"com.aimole/winsetting/internal/winreg"
 )
 
 // cleanFileRule 描述一条按规则文件组织的清理目标：
 // 扫描 Dir 下匹配 Patterns 的文件，Recurse 为真时递归子目录，
-// RemoveSelf 为真时清空后连同目录本身一起删除（REMOVESELF）。
+// RemoveSelf 为真时清空后连同目录本身一起删除（REMOVESELF），
+// RetryOnReboot 为真时删除失败的文件安排在下次重启后由系统删除。
 type cleanFileRule struct {
-	Dir        string
-	Patterns   []string
-	Recurse    bool
-	RemoveSelf bool
-	Skip       func(path string, isDir bool) bool
+	Dir           string
+	Patterns      []string
+	Recurse       bool
+	RemoveSelf    bool
+	RetryOnReboot bool
+	Skip          func(path string, isDir bool) bool
 }
 
 // cleanRegValueRule 描述针对具体注册表值的清理项。
@@ -58,7 +61,9 @@ func ruleDir(pattern string) string {
 	if len(expanded) == 2 && expanded[1] == ':' {
 		expanded += `\`
 	}
-	return filepath.Clean(expanded)
+	// 环境变量缺失时展开结果可能是 \Microsoft\... 这类无盘符路径，
+	// absDir 会拒绝非法/相对路径，避免误删当前盘根目录下的同名位置。
+	return absDir(expanded)
 }
 
 // fileRule 构造一条清理规则，路径中的环境变量在调用时展开。
@@ -167,6 +172,8 @@ func cleanRule(rule cleanFileRule) cleanOutcome {
 		if removeFile(path) {
 			out.freed += size
 			out.removed++
+		} else if rule.RetryOnReboot && winapi.DeleteFileOnReboot(path) == nil {
+			out.scheduled++
 		} else {
 			out.failed++
 		}
@@ -274,10 +281,10 @@ func tempCleanDirs() []string {
 	var dirs []string
 	seen := map[string]bool{}
 	for _, dir := range candidates {
-		if dir == "" || dir == "." {
+		clean := absDir(dir)
+		if clean == "" {
 			continue
 		}
-		clean := filepath.Clean(dir)
 		key := strings.ToLower(clean)
 		if seen[key] {
 			continue
@@ -288,14 +295,56 @@ func tempCleanDirs() []string {
 	return dirs
 }
 
-// memoryDumpRules 列出内存转储清理的四条规则。
+// serviceProfileDirs 返回 ServiceProfiles 下各服务账户目录的指定子目录。
+func serviceProfileDirs(parts ...string) []string {
+	base := ruleDir(`%windir%\ServiceProfiles`)
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		elem := append([]string{base, entry.Name()}, parts...)
+		dirs = append(dirs, filepath.Join(elem...))
+	}
+	return dirs
+}
+
+// serviceAccountDirs 返回系统账户（System32、SysWOW64）与服务账户配置目录的指定子目录。
+func serviceAccountDirs(parts ...string) []string {
+	rel := filepath.Join(parts...)
+	dirs := []string{
+		ruleDir(filepath.Join(`%windir%\System32\config\systemprofile`, rel)),
+		ruleDir(filepath.Join(`%windir%\SysWOW64\config\systemprofile`, rel)),
+	}
+	return append(dirs, serviceProfileDirs(parts...)...)
+}
+
+// fileRulesIn 为多个目录生成同一组文件规则，跳过非法路径。
+func fileRulesIn(dirs []string, recurse bool, patterns ...string) []cleanFileRule {
+	rules := make([]cleanFileRule, 0, len(dirs))
+	for _, dir := range dirs {
+		clean := absDir(dir)
+		if clean == "" {
+			continue
+		}
+		rules = append(rules, cleanFileRule{Dir: clean, Patterns: patterns, Recurse: recurse})
+	}
+	return rules
+}
+
+// memoryDumpRules 列出内存转储清理规则，包含系统账户与各服务账户的崩溃转储。
 func memoryDumpRules() []cleanFileRule {
-	return []cleanFileRule{
+	rules := []cleanFileRule{
 		fileRule(`%windir%`, false, "memory.dmp"),
 		fileRule(`%windir%\MiniDump`, false, "*.dmp"),
 		fileRule(`%windir%\LiveKernelReports`, true, "*.dmp"),
 		fileRule(`%LocalAppData%\CrashDumps`, false, "*.dmp"),
 	}
+	return append(rules, fileRulesIn(serviceAccountDirs("AppData", "Local", "CrashDumps"), true, "*.dmp")...)
 }
 
 // chkdskRules 清理系统盘根目录的 File*.chk 碎片。
@@ -409,47 +458,54 @@ func deliveryOptimizationRules() []cleanFileRule {
 	}
 }
 
-// notificationRules 清理 Windows 通知缓存：仅 wpnidm 下的 *.jpg。
+// notificationRules 清理 Windows 通知缓存图片，只删除图片文件，
+// 保留目录结构、通知数据库与其他状态文件。
 func notificationRules() []cleanFileRule {
-	return []cleanFileRule{
-		fileRule(`%LocalAppData%\Microsoft\Windows\Notifications\wpnidm`, false, "*.jpg"),
+	dirs := []string{
+		ruleDir(`%LocalAppData%\Microsoft\Windows\Notifications\wpnidm`),
+		ruleDir(`%windir%\System32\config\systemprofile\AppData\Local\Microsoft\Windows\Notifications\wpnidm`),
 	}
+	return fileRulesIn(dirs, true, "*.jpg", "*.jpeg", "*.png", "*.gif", "*.bmp", "*.webp")
 }
 
-// networkUsageRules 清理网络数据使用记录：System32\sru 下的数据库文件。
+// networkUsageRules 清理网络数据使用记录：System32\sru 下的 ESE 数据库及日志文件，
+// 被 DPS 服务占用的文件在清理时安排到下次重启后删除。
 func networkUsageRules() []cleanFileRule {
-	return []cleanFileRule{
-		fileRule(`%SystemDirectory%\sru`, false, "*.dat"),
-		fileRule(`%SystemDirectory%\sru`, false, "*.jrs"),
-		fileRule(`%SystemDirectory%\sru`, false, "*.log"),
-	}
+	rule := fileRule(`%SystemDirectory%\sru`, false, "*.dat", "*.jfm", "*.chk", "*.log", "*.jrs")
+	rule.RetryOnReboot = true
+	return []cleanFileRule{rule}
 }
 
-// webCacheRules 清理 Windows 网络缓存：CryptnetUrlCache 全部内容。
+// webCacheRules 清理当前用户、系统账户与服务账户的 CryptnetUrlCache 缓存文件。
 func webCacheRules() []cleanFileRule {
-	return []cleanFileRule{
+	rules := []cleanFileRule{
 		fileRule(`%LocalLowAppData%\Microsoft\CryptnetUrlCache`, true, "*"),
 	}
+	return append(rules, fileRulesIn(serviceAccountDirs("AppData", "LocalLow", "Microsoft", "CryptnetUrlCache"), true, "*")...)
 }
 
 // iisLogRules 清理 IIS 站点日志：仅当注册了 w3svc 服务时清理
-// System32\LogFiles（排除 SCM 开头的路径）与 inetpub\logs\LogFiles。
+// System32\LogFiles 下 W3SVC* 站点目录与 inetpub\logs\LogFiles。
+// System32\LogFiles 还包含 WMI、Dedup、Sum 等系统日志，不能整目录清理。
 func iisLogRules() []cleanFileRule {
 	if !winreg.Exists(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\w3svc`) {
 		return nil
 	}
-	logs := ruleDir(`%SystemDirectory%\LogFiles`)
-	first := fileRule(`%SystemDirectory%\LogFiles`, true, "*")
-	if logs != "" {
-		prefix := strings.ToLower(filepath.Join(logs, "SCM"))
-		first.Skip = func(path string, _ bool) bool {
-			return strings.HasPrefix(strings.ToLower(filepath.Clean(path)), prefix)
+	var dirs []string
+	systemLogs := ruleDir(`%SystemDirectory%\LogFiles`)
+	if systemLogs != "" {
+		entries, err := os.ReadDir(systemLogs)
+		if err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() || !strings.HasPrefix(strings.ToLower(entry.Name()), "w3svc") {
+					continue
+				}
+				dirs = append(dirs, filepath.Join(systemLogs, entry.Name()))
+			}
 		}
 	}
-	return []cleanFileRule{
-		first,
-		fileRule(`%SystemDrive%\inetpub\logs\LogFiles`, true, "*"),
-	}
+	rules := fileRulesIn(dirs, true, "*")
+	return append(rules, fileRule(`%SystemDrive%\inetpub\logs\LogFiles`, true, "*"))
 }
 
 // userAssistCountKeys 列出用户协助历史清理的 4 个 GUID Count 项。

@@ -116,37 +116,25 @@ type shellExecuteInfo struct {
 // ExpandEnv 展开命令行里的环境变量：支持 Windows 风格的 %NAME%（注册表路径常用，
 // 如 %SystemRoot%），也支持 Go 风格的 $NAME 与 ${NAME}。
 func ExpandEnv(value string) string {
-	return os.ExpandEnv(expandPercentEnv(value))
+	return os.ExpandEnv(ExpandEnvVars(value))
 }
 
-// expandPercentEnv 只展开 %NAME% 形式的环境变量，未定义的保持原文。
-func expandPercentEnv(value string) string {
-	var b strings.Builder
-	for i := 0; i < len(value); {
-		start := strings.IndexByte(value[i:], '%')
-		if start < 0 {
-			b.WriteString(value[i:])
-			break
-		}
-		start += i
-		end := strings.IndexByte(value[start+1:], '%')
-		if end < 0 {
-			b.WriteString(value[i:])
-			break
-		}
-		end += start + 1
-		name := value[start+1 : end]
-		repl, ok := os.LookupEnv(name)
-		if name == "" || !ok {
-			b.WriteString(value[i : end+1])
-			i = end + 1
-			continue
-		}
-		b.WriteString(value[i:start])
-		b.WriteString(repl)
-		i = end + 1
+// ExpandEnvVars 只展开 Windows 风格的 %NAME% 环境变量，未定义变量保持原样，
+// 不解析 $NAME，适合处理 PATH 等可能出现字面 $ 字符的路径。
+func ExpandEnvVars(value string) string {
+	src, err := windows.UTF16PtrFromString(value)
+	if err != nil {
+		return value
 	}
-	return b.String()
+	n, err := windows.ExpandEnvironmentStrings(src, nil, 0)
+	if err != nil || n == 0 {
+		return value
+	}
+	buf := make([]uint16, n)
+	if _, err := windows.ExpandEnvironmentStrings(src, &buf[0], n); err != nil {
+		return value
+	}
+	return windows.UTF16ToString(buf)
 }
 
 // SplitCommand 把命令行拆成可执行文件和参数两部分，引号内的路径保持完整。

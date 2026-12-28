@@ -55,12 +55,12 @@ func CleanGroups() []CleanGroup {
 		{
 			Title: "下载文件",
 			Options: []CleanOption{
-				{ID: "downloads.apps", Label: "应用/程序", Desc: "下载文件夹中的安装包和可执行文件"},
-				{ID: "downloads.archives", Label: "已压缩文件", Desc: "下载文件夹中的压缩包和镜像文件"},
-				{ID: "downloads.images", Label: "图片/图像", Desc: "下载文件夹中的图片文件"},
-				{ID: "downloads.media", Label: "音频/视频", Desc: "下载文件夹中的音视频文件"},
-				{ID: "downloads.documents", Label: "文档", Desc: "下载文件夹中的文档文件"},
-				{ID: "downloads.other", Label: "其他", Desc: "下载文件夹中不属于以上类型的文件"},
+				{ID: "downloads.apps", Label: "应用/程序", Desc: "下载文件夹顶层的安装包和可执行文件（不进入子文件夹）"},
+				{ID: "downloads.archives", Label: "已压缩文件", Desc: "下载文件夹顶层的压缩包和镜像文件（不进入子文件夹）"},
+				{ID: "downloads.images", Label: "图片/图像", Desc: "下载文件夹顶层的图片文件（不进入子文件夹）"},
+				{ID: "downloads.media", Label: "音频/视频", Desc: "下载文件夹顶层的音视频文件（不进入子文件夹）"},
+				{ID: "downloads.documents", Label: "文档", Desc: "下载文件夹顶层的文档文件（不进入子文件夹）"},
+				{ID: "downloads.other", Label: "其他", Desc: "下载文件夹顶层中不属于以上类型的文件（不进入子文件夹）"},
 			},
 		},
 	}
@@ -80,12 +80,13 @@ func CleanSelected(ids []string) CleanupResult {
 			}
 			out := runCleanOption(opt.ID)
 			result.Categories = append(result.Categories, CleanupCategory{
-				ID:      opt.ID,
-				Name:    group.Title + " · " + opt.Label,
-				Freed:   out.freed,
-				Removed: out.removed,
-				Failed:  out.failed,
-				Note:    out.note,
+				ID:        opt.ID,
+				Name:      group.Title + " · " + opt.Label,
+				Freed:     out.freed,
+				Removed:   out.removed,
+				Failed:    out.failed,
+				Scheduled: out.scheduled,
+				Note:      out.note,
 			})
 		}
 	}

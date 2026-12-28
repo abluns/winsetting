@@ -10,12 +10,13 @@ import (
 
 // CleanupCategory 是一类清理内容的结果。
 type CleanupCategory struct {
-	ID      string
-	Name    string
-	Freed   int64
-	Removed int
-	Failed  int
-	Note    string
+	ID        string
+	Name      string
+	Freed     int64
+	Removed   int
+	Failed    int
+	Scheduled int
+	Note      string
 }
 
 // CleanupResult 是一次系统清理的完整结果。

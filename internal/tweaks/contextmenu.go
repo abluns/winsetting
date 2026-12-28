@@ -66,7 +66,7 @@ func SetCommandPrompt(enabled bool) error {
 	if err := winreg.SetString(registry.CURRENT_USER, cmdKey, "Icon", `%SystemRoot%\System32\cmd.exe,0`); err != nil {
 		return fmt.Errorf("写入命令行菜单图标失败：%w", err)
 	}
-	command := `cmd.exe /k cd /d "%1"`
+	command := `cmd.exe /k pushd "%1"`
 	if err := winreg.SetString(registry.CURRENT_USER, cmdKey+`\command`, "", command); err != nil {
 		return fmt.Errorf("写入命令行菜单命令失败：%w", err)
 	}
