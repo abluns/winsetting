@@ -49,22 +49,19 @@ func (a *App) dialogs() {
 		})
 	})
 
-	// 更新确认框：确认后进入下载与校验流程。
-	ui.Dialog(a.updateAskOpen, func(panel ui.Element) {
-		state := a.uState.Get()
-		updateDialogHeader(panel, state.Latest)
-		ui.Text(fmt.Sprintf(`将从 %s 下载新版，校验 SHA256 通过后关闭并重启软件。
+	// 更新确认框：确认后进入下载与校验流程；确认会重启程序，按官方
+	// destructive 语义显示。
+	ui.AlertDialog(a.updateAskOpen,
+		func() string { return titleOfUpdate(a.uState.Get().Latest) },
+		func() string {
+			state := a.uState.Get()
+			return fmt.Sprintf(`将从 %s 下载新版，校验 SHA256 通过后关闭并重启软件。
 
-更新前请保存正在编辑的内容。`, update.SourceName(state.Source))).Style(cardDescStyle)
-		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Justify(s.End), s.Width(s.Fill))).Children(func() {
-			ui.Button("取消").OnClick(func() { a.updateAskOpen.Set(false) })
-			// 确认更新会重启程序，按钮按 destructive 样式显示。
-			ui.Button("下载并安装").Style(s.Of(s.TextColor(s.Palette.Danger))).OnClick(func() {
-				a.updateAskOpen.Set(false)
-				a.beginUpdateDownload()
-			})
-		})
-	})
+更新前请保存正在编辑的内容。`, update.SourceName(state.Source))
+		},
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "下载并安装", Destructive: true, OnClick: a.beginUpdateDownload},
+	)
 
 	// 下载进度框：被遮罩/Esc 关掉时立刻恢复，进行中只能通过「取消下载」结束。
 	ui.Dialog(a.updateDlgOpen, func(panel ui.Element) {
