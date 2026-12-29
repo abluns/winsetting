@@ -133,7 +133,7 @@ func Detect() []Browser {
 
 	candidates := []chromiumCandidate{
 		{
-			kind: "qq", name: "QQ浏览器", exeNames: []string{"QQBrowser.exe"},
+			kind: "qqbrowser", name: "QQ浏览器", exeNames: []string{"QQBrowser.exe"},
 			exePaths: []string{
 				join(pf86, "Tencent", "QQBrowser", "QQBrowser.exe"),
 				join(pf, "Tencent", "QQBrowser", "QQBrowser.exe"),
@@ -144,7 +144,7 @@ func Detect() []Browser {
 			userData: []string{join(local, "Tencent", "QQBrowser", "User Data")},
 		},
 		{
-			kind: "sogou", name: "搜狗高速浏览器", exeNames: []string{"SogouExplorer.exe"},
+			kind: "sogoubrowser", name: "搜狗高速浏览器", exeNames: []string{"SogouExplorer.exe"},
 			exePaths: []string{
 				join(pf86, "SogouExplorer", "SogouExplorer.exe"),
 				join(pf, "SogouExplorer", "SogouExplorer.exe"),

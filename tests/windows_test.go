@@ -3,6 +3,7 @@
 package tests
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -215,6 +216,64 @@ func TestChromiumReads360V8Preferences(t *testing.T) {
 	}
 	if _, ok := states["cccccccccccccccccccccccccccccccc"]; ok {
 		t.Errorf("空壳 {} 登记的残留扩展不应出现在扩展列表中")
+	}
+}
+
+// TestChromiumListIncludesUnpackedExtensions 校验开发者模式加载的已解压扩展（location=4）也能列出。
+func TestChromiumListIncludesUnpackedExtensions(t *testing.T) {
+	userData := t.TempDir()
+	profile := filepath.Join(userData, "Default")
+	const unpackedID = "oogbclbbninliongijffeeggalppliok"
+	unpackedDir := filepath.Join(t.TempDir(), "extension", "chromium")
+	if err := os.MkdirAll(unpackedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"manifest_version": 3, "name": "Mister Download Manager", "version": "0.6.1"}`
+	if err := os.WriteFile(filepath.Join(unpackedDir, "manifest.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const missingID = "pppppppppppppppppppppppppppppppp"
+	prefs := fmt.Sprintf(`{"extensions":{"settings":{
+		%q:{"location":4,"path":%q},
+		%q:{"location":4,"path":%q}
+	}}}`, unpackedID, unpackedDir, missingID, filepath.Join(t.TempDir(), "missing"))
+	if err := os.MkdirAll(profile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "Preferences"), []byte(prefs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{
+		browsers.KindChrome,
+		browsers.KindEdge,
+		browsers.KindBrave,
+		browsers.KindVivaldi,
+		browsers.KindOpera,
+		"qqbrowser",
+		"sogoubrowser",
+		"maxthon",
+		"360chromex",
+		"360se",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			items := browsers.ListExtensionsFor(browsers.Browser{Kind: kind, UserData: userData})
+			if len(items) != 1 {
+				t.Fatalf("扩展列表条数 = %d，期望 1：%+v", len(items), items)
+			}
+			item := items[0]
+			if item.ExtensionID != unpackedID || !item.Enabled || !item.Unpacked || item.ExtDir != unpackedDir {
+				t.Errorf("已解压扩展解析结果不正确：%+v", item)
+			}
+			if item.Name != "Mister Download Manager" {
+				t.Errorf("扩展名称 = %q，期望 Mister Download Manager", item.Name)
+			}
+			if err := browsers.Delete(item); err == nil {
+				t.Errorf("已解压扩展不应通过删除扩展文件来移除")
+			}
+			if _, err := os.Stat(filepath.Join(unpackedDir, "manifest.json")); err != nil {
+				t.Fatalf("已解压扩展来源目录不应被删除：%v", err)
+			}
+		})
 	}
 }
 

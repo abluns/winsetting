@@ -51,6 +51,7 @@ type Item struct {
 	ProfileName string
 	ExtensionID string
 	ExtDir      string
+	Unpacked    bool
 }
 
 type bhoRoot struct {
@@ -197,6 +198,16 @@ func BrowserName(kind string) string {
 		return "Opera"
 	case KindIE:
 		return "Internet Explorer"
+	case "qqbrowser":
+		return "QQ浏览器"
+	case "sogoubrowser":
+		return "搜狗高速浏览器"
+	case "maxthon":
+		return "傲游浏览器"
+	case "360chromex":
+		return "360极速浏览器X"
+	case "360se":
+		return "360安全浏览器"
 	}
 	return "Google Chrome"
 }
@@ -272,12 +283,10 @@ func ListExtensionsFor(b Browser) []Item {
 	var items []Item
 	for _, profile := range profileDirs(userData) {
 		profileName := filepath.Base(profile)
-		extRoot := filepath.Join(profile, "Extensions")
-		entries, err := os.ReadDir(extRoot)
-		if err != nil {
-			continue
-		}
 		prefs := readExtensionPrefs(profile)
+		listed := make(map[string]bool)
+		extRoot := filepath.Join(profile, "Extensions")
+		entries, _ := os.ReadDir(extRoot)
 		for _, entry := range entries {
 			if !entry.IsDir() {
 				continue
@@ -297,48 +306,83 @@ func ListExtensionsFor(b Browser) []Item {
 			if extDir == "" {
 				continue
 			}
-			manifest, ok := readManifest(extDir)
+			item, ok := buildExtensionItem(kind, profile, profileName, prefs, id, extDir, false)
 			if !ok {
 				continue
 			}
-			name := localizeName(extDir, manifest.Name)
-			if name == "" {
-				name = id
+			items = append(items, item)
+			listed[id] = true
+		}
+		// 开发者模式「加载已解压的扩展程序」不在 Extensions 目录下，
+		// 只在偏好数据的 location=4 条目里登记，path 指向扩展来源目录。
+		for _, id := range prefs.extensionIDs() {
+			if listed[id] || !extensionIsInstalled(prefs, id) || extensionIsBuiltin(kind, prefs, id) {
+				continue
 			}
-			publisher := strings.TrimSpace(manifest.Author)
-			if publisher == "" {
-				publisher = BrowserName(kind) + " 扩展"
+			entry := prefs.entry(id)
+			location, ok := extensionLocation(entry)
+			if !ok || location != extensionLocationUnpacked {
+				continue
 			}
-			policyBlocked := isExtensionBlocked(kind, id)
-			manualDisabled := extensionStateDisabled(prefs, id)
-			enabled := !policyBlocked && !manualDisabled
-			detailParts := []string{BrowserName(kind) + " 扩展"}
-			if manifest.Version != "" {
-				detailParts = append(detailParts, "v"+manifest.Version)
+			extDir := unpackedExtensionDir(profile, entry)
+			if extDir == "" {
+				continue
 			}
-			if policyBlocked {
-				detailParts = append(detailParts, "策略禁用")
-			} else if manualDisabled {
-				detailParts = append(detailParts, "浏览器内已关闭")
+			item, ok := buildExtensionItem(kind, profile, profileName, prefs, id, extDir, true)
+			if !ok {
+				continue
 			}
-			items = append(items, Item{
-				ID:          kind + "|" + strings.ToLower(profile) + "|" + id,
-				Kind:        kind,
-				Enabled:     enabled,
-				Key:         id,
-				Name:        name,
-				Publisher:   publisher,
-				User:        profileName,
-				File:        extDir,
-				Detail:      strings.Join(detailParts, " · "),
-				ProfileDir:  profile,
-				ProfileName: profileName,
-				ExtensionID: id,
-				ExtDir:      extDir,
-			})
+			items = append(items, item)
+			listed[id] = true
 		}
 	}
 	return items
+}
+
+func buildExtensionItem(kind, profile, profileName string, prefs extensionPrefs, id, extDir string, unpacked bool) (Item, bool) {
+	manifest, ok := readManifest(extDir)
+	if !ok {
+		return Item{}, false
+	}
+	name := localizeName(extDir, manifest.Name)
+	if name == "" {
+		name = id
+	}
+	publisher := strings.TrimSpace(manifest.Author)
+	if publisher == "" {
+		publisher = BrowserName(kind) + " 扩展"
+	}
+	policyBlocked := isExtensionBlocked(kind, id)
+	manualDisabled := extensionStateDisabled(prefs, id)
+	enabled := !policyBlocked && !manualDisabled
+	detailParts := []string{BrowserName(kind) + " 扩展"}
+	if unpacked {
+		detailParts = append(detailParts, "已解压扩展")
+	}
+	if manifest.Version != "" {
+		detailParts = append(detailParts, "v"+manifest.Version)
+	}
+	if policyBlocked {
+		detailParts = append(detailParts, "策略禁用")
+	} else if manualDisabled {
+		detailParts = append(detailParts, "浏览器内已关闭")
+	}
+	return Item{
+		ID:          kind + "|" + strings.ToLower(profile) + "|" + id,
+		Kind:        kind,
+		Enabled:     enabled,
+		Key:         id,
+		Name:        name,
+		Publisher:   publisher,
+		User:        profileName,
+		File:        extDir,
+		Detail:      strings.Join(detailParts, " · "),
+		ProfileDir:  profile,
+		ProfileName: profileName,
+		ExtensionID: id,
+		ExtDir:      extDir,
+		Unpacked:    unpacked,
+	}, true
 }
 
 func latestExtensionDir(idDir string) string {
@@ -579,6 +623,63 @@ func (p extensionPrefs) entry(id string) map[string]any {
 	return nil
 }
 
+// extensionIDs 返回偏好数据中登记过的全部扩展 ID，去重并排序。
+func (p extensionPrefs) extensionIDs() []string {
+	seen := make(map[string]bool)
+	var ids []string
+	for _, root := range p.roots {
+		ext, _ := root["extensions"].(map[string]any)
+		settings, _ := ext["settings"].(map[string]any)
+		for id, raw := range settings {
+			if seen[id] {
+				continue
+			}
+			if _, ok := raw.(map[string]any); !ok {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// Chromium 扩展安装位置：4 = UNPACKED，即开发者模式加载的已解压扩展。
+const extensionLocationUnpacked = 4
+
+func extensionLocation(entry map[string]any) (int64, bool) {
+	raw, ok := entry["location"]
+	if !ok {
+		return 0, false
+	}
+	switch number := raw.(type) {
+	case json.Number:
+		value, err := number.Int64()
+		return value, err == nil
+	case float64:
+		return int64(number), true
+	}
+	return 0, false
+}
+
+// unpackedExtensionDir 解析已解压扩展登记的 path，并校验目录下存在 manifest.json。
+func unpackedExtensionDir(profile string, entry map[string]any) string {
+	raw, _ := entry["path"].(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	dir := raw
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(profile, dir)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil {
+		return ""
+	}
+	return dir
+}
+
 // extensionEntryValid 判断登记是否包含真实的安装信息。卸载残留可能只剩计时
 // 字段或空壳 {}，已安装的扩展登记至少包含 location / path / manifest 之一。
 func extensionEntryValid(entry map[string]any) bool {
@@ -619,19 +720,8 @@ func extensionIsBuiltin(kind string, prefs extensionPrefs, id string) bool {
 		if len(entry) == 0 {
 			continue
 		}
-		raw, ok := entry["location"]
-		if !ok {
-			continue
-		}
-		switch number := raw.(type) {
-		case json.Number:
-			if value, err := number.Int64(); err == nil && isBuiltinExtensionLocation(kind, value) {
-				return true
-			}
-		case float64:
-			if isBuiltinExtensionLocation(kind, int64(number)) {
-				return true
-			}
+		if location, ok := extensionLocation(entry); ok && isBuiltinExtensionLocation(kind, location) {
+			return true
 		}
 	}
 	return false
@@ -848,7 +938,7 @@ func Delete(item Item) error {
 
 func isChromiumKind(kind string) bool {
 	switch kind {
-	case "qq", "sogou", "maxthon", "360chromex", "360se":
+	case "qqbrowser", "sogoubrowser", "maxthon", "360chromex", "360se":
 		return true
 	}
 	return false
@@ -891,6 +981,9 @@ func deleteIE(item Item) error {
 }
 
 func deleteExtension(item Item) error {
+	if item.Unpacked {
+		return errors.New("已解压扩展直接从来源目录加载，请先在浏览器扩展管理页移除")
+	}
 	if item.ExtDir == "" {
 		return errors.New("未找到扩展目录")
 	}
